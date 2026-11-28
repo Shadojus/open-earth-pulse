@@ -1,34 +1,102 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
 import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KINDS, seedEvents, queryEvents, getEvent, seismicSummary, energyJoules, fetchLive } from './index.mjs';
 
-const PROTOCOL = '2024-11-05';
+export const PROTOCOL = '2024-11-05';
 
-const TOOLS = [
+export const TOOLS = Object.freeze([
   {
-    name: 'list_events', description: 'List recent hazard events, optionally filtered by kind, minimum magnitude, or radius.',
-    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: KINDS }, minMag: { type: 'number' }, lat: { type: 'number' }, lng: { type: 'number' }, radiusKm: { type: 'number' }, limit: { type: 'integer' }, live: { type: 'boolean', description: 'Fetch live feeds instead of bundled seed' } } },
+    name: 'list_events',
+    description: 'List recent hazard events, optionally filtered by kind, minimum magnitude, or radius.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: KINDS },
+        minMag: { type: 'number' },
+        lat: { type: 'number' },
+        lng: { type: 'number' },
+        radiusKm: { type: 'number' },
+        limit: { type: 'integer' },
+        live: { type: 'boolean', description: 'Fetch live feeds instead of bundled seed' },
+      },
+    },
   },
-  { name: 'get_event', description: 'Get one event by eventId.', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
-  { name: 'seismic_summary', description: 'Seismic summary with Gutenberg-Richter energy release (log10 E = 4.8 + 1.5 M, Joules).', inputSchema: { type: 'object', properties: { kind: { type: 'string' }, minMag: { type: 'number' } } } },
-  { name: 'magnitude_energy', description: 'Energy in Joules for a magnitude.', inputSchema: { type: 'object', properties: { magnitude: { type: 'number' } }, required: ['magnitude'] } },
-];
+  {
+    name: 'get_event',
+    description: 'Get one event by eventId.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        live: { type: 'boolean', description: 'Fetch live feeds instead of bundled seed' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'seismic_summary',
+    description: 'Seismic summary with Gutenberg-Richter energy release (log10 E = 4.8 + 1.5 M, Joules).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string' },
+        minMag: { type: 'number' },
+        live: { type: 'boolean', description: 'Fetch live feeds instead of bundled seed' },
+      },
+    },
+  },
+  {
+    name: 'magnitude_energy',
+    description: 'Energy in Joules for a magnitude.',
+    inputSchema: {
+      type: 'object',
+      properties: { magnitude: { type: 'number' } },
+      required: ['magnitude'],
+    },
+  },
+]);
 
-async function callTool(name, a = {}) {
-  const pool = a.live ? (await fetchLive()).events : seedEvents();
+async function resolvePool(live, fetchLiveImpl = fetchLive) {
+  if (!live) return { pool: seedEvents(), meta: null };
+  const res = await fetchLiveImpl();
+  const fallback = res.events.length === 0;
+  return {
+    pool: fallback ? seedEvents() : res.events,
+    meta: { isLive: !fallback, fallback, errors: res.errors },
+  };
+}
+
+async function callTool(name, a = {}, { fetchLiveImpl = fetchLive } = {}) {
   switch (name) {
-    case 'list_events': { const list = queryEvents(pool.length ? pool : seedEvents(), a); return { count: list.length, events: list }; }
-    case 'get_event': return getEvent(a.id, pool) ?? { error: 'not_found' };
-    case 'seismic_summary': return seismicSummary(queryEvents(pool, { ...a, limit: 500 }));
-    case 'magnitude_energy': {
-      if (typeof a.magnitude !== 'number') throw new Error('magnitude must be a number');
-      return { magnitude: a.magnitude, joules: energyJoules(a.magnitude) };
+    case 'list_events': {
+      const { pool, meta } = await resolvePool(Boolean(a.live), fetchLiveImpl);
+      const list = queryEvents(pool, a);
+      return { data: { count: list.length, events: list, ...(meta ?? { isLive: false }) }, isError: false };
     }
-    default: throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
+    case 'get_event': {
+      const { pool, meta } = await resolvePool(Boolean(a.live), fetchLiveImpl);
+      const ev = getEvent(a.id, pool);
+      if (!ev) return { data: { error: 'not_found', id: a.id ?? '', ...(meta ?? {}) }, isError: true };
+      return { data: meta ? { ...ev, ...meta } : ev, isError: false };
+    }
+    case 'seismic_summary': {
+      const { pool, meta } = await resolvePool(Boolean(a.live), fetchLiveImpl);
+      const summary = seismicSummary(queryEvents(pool, { ...a, limit: 500 }));
+      return { data: { ...summary, ...(meta ?? { isLive: false }) }, isError: false };
+    }
+    case 'magnitude_energy': {
+      if (typeof a.magnitude !== 'number' || !Number.isFinite(a.magnitude)) throw new Error('magnitude must be a number');
+      return { data: { magnitude: a.magnitude, joules: energyJoules(a.magnitude) }, isError: false };
+    }
+    default:
+      throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
   }
 }
 
-export async function handleMessage(msg) {
-  const { id, method, params } = msg;
+export async function handleMessage(msg, opts = {}) {
+  const { id, method, params } = msg ?? {};
   const isNote = id === undefined;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   const err = (code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
@@ -36,12 +104,17 @@ export async function handleMessage(msg) {
     switch (method) {
       case 'initialize':
         return ok({ protocolVersion: PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'open-earth-pulse', version: '1.0.0' } });
-      case 'ping': return ok({});
-      case 'tools/list': return ok({ tools: TOOLS });
+      case 'notifications/initialized':
+      case 'notifications/cancelled':
+        return null;
+      case 'ping':
+        return ok({});
+      case 'tools/list':
+        return ok({ tools: TOOLS });
       case 'tools/call': {
         try {
-          const out = await callTool(params?.name, params?.arguments);
-          return ok({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
+          const { data, isError } = await callTool(params?.name, params?.arguments, opts);
+          return ok({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], ...(isError ? { isError: true } : {}) });
         } catch (e) {
           if (e.code === -32602) return err(-32602, e.message);
           return ok({ content: [{ type: 'text', text: e.message }], isError: true });
@@ -55,16 +128,21 @@ export async function handleMessage(msg) {
   }
 }
 
-export function runMcp(input = process.stdin, output = process.stdout) {
+export function runMcp(input = process.stdin, output = process.stdout, opts = {}) {
   const rl = createInterface({ input });
   rl.on('line', async (line) => {
     if (!line.trim()) return;
     let msg;
     try { msg = JSON.parse(line); } catch { output.write(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }) + '\n'); return; }
-    const r = await handleMessage(msg);
+    const r = await handleMessage(msg, opts);
     if (r) output.write(JSON.stringify(r) + '\n');
   });
   return rl;
 }
 
-if (import.meta.url === new URL(process.argv[1] ?? '', 'file:///').href) runMcp();
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href;
+  } catch { return false; }
+})();
+if (isMain) runMcp();

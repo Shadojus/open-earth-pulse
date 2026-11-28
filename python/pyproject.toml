@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "shadojus-earth-pulse"
 version = "0.1.0"
-description = "Stdlib-only client and helpers for the Open Earth Pulse API"
+description = "Stdlib-only offline + live client and helpers for Open Earth Pulse"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
@@ -15,3 +15,6 @@ open-earth-pulse = "shadojus_earth_pulse.cli:main"
 
 [tool.setuptools]
 packages = ["shadojus_earth_pulse"]
+
+[tool.setuptools.package-data]
+shadojus_earth_pulse = ["seed.json"]

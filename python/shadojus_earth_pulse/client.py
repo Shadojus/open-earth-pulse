@@ -1,12 +1,36 @@
-"""Stdlib-only client for the Open Earth Pulse REST API."""
+"""Stdlib-only offline + live client for Open Earth Pulse."""
+import datetime
 import json
 import math
+import pathlib
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlencode, quote, urlparse
 import urllib.request
 import urllib.error
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+_SEED_FILE = pathlib.Path(__file__).resolve().parent / "seed.json"
+_USER_AGENT = "open-earth-pulse/1.0 (+https://github.com/shadojus/open-earth-pulse)"
+
+USGS_LIVE_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
+EONET_LIVE_URL = "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=50"
+
+_EONET_KIND = {
+    "volcanoes": "volcano",
+    "wildfires": "wildfire",
+    "severeStorms": "severe-storm",
+    "floods": "flood",
+    "seaLakeIce": "sea-ice",
+}
+
+_SOURCES = [
+    {"id": "usgs-earthquakes", "name": "USGS Earthquake Hazards Program", "host": "earthquake.usgs.gov", "license": "Public Domain (USGS)"},
+    {"id": "emsc-seismic", "name": "EMSC-CSEM Euro-Med Seismic Portal", "host": "www.seismicportal.eu", "license": "CC BY 4.0 (EMSC-CSEM)"},
+    {"id": "nasa-eonet", "name": "NASA Earth Observatory Natural Event Tracker (EONET v3)", "host": "eonet.gsfc.nasa.gov", "license": "Public Domain (NASA Open Data)"},
+    {"id": "dwd-cap", "name": "DWD WarnWetter WFS & CAP Weather Warnings", "host": "maps.dwd.de", "license": "CC BY 4.0 (DWD Open Data / GeoNutzV)"},
+    {"id": "noaa-nws", "name": "NOAA National Weather Service Active Alerts API", "host": "api.weather.gov", "license": "Public Domain (NOAA/NWS)"},
+    {"id": "gdacs", "name": "Global Disaster Alert and Coordination System (GDACS)", "host": "www.gdacs.org", "license": "GDACS (attribution required)"},
+]
 
 
 class PulseError(Exception):
@@ -32,61 +56,276 @@ def near(events: Iterable[Dict[str, Any]], lat: float, lng: float,
     for e in events:
         if e.get("lat") is None or e.get("lng") is None:
             continue
-        if haversine_km(lat, lng, e["lat"], e["lng"]) <= radius_km:
-            out.append(e)
+        dist = haversine_km(lat, lng, float(e["lat"]), float(e["lng"]))
+        if dist <= radius_km:
+            item = dict(e)
+            item["distanceKm"] = round(dist, 1)
+            out.append(item)
+    out.sort(key=lambda x: x["distanceKm"])
     return out
 
 
 def seismic_summary(events: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
     count = 0
+    eq_count = 0
     mx = None
     total = 0.0
     tsu = 0
+    by_kind: Dict[str, int] = {}
     for e in events:
         count += 1
+        k = e.get("kind")
+        if k:
+            by_kind[k] = by_kind.get(k, 0) + 1
         m = e.get("magnitude")
-        if m is not None:
+        if (k is None or k == "earthquake") and isinstance(m, (int, float)):
+            eq_count += 1
             mx = m if mx is None else max(mx, m)
-            total += energy_joules(m)
+            total += energy_joules(float(m))
         if e.get("tsunamiFlag"):
             tsu += 1
-    return {"count": count, "maxMagnitude": mx,
-            "totalEnergyJoules": total, "tsunamiFlags": tsu}
+    return {
+        "count": count,
+        "totalEvents": count,
+        "earthquakeCount": eq_count,
+        "maxMagnitude": mx,
+        "totalEnergyJoules": total,
+        "tsunamiFlags": tsu,
+        "byKind": by_kind,
+    }
+
+
+def _severity_from_mag(m: Optional[float]) -> str:
+    v = m or 0.0
+    if v >= 7.0:
+        return "extreme"
+    if v >= 6.0:
+        return "severe"
+    if v >= 4.5:
+        return "moderate"
+    return "minor"
+
+
+def _iso_ms(ms: Any) -> Optional[str]:
+    if ms is None:
+        return None
+    if isinstance(ms, str):
+        return ms
+    dt = datetime.datetime.fromtimestamp(float(ms) / 1000.0, tz=datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out = []
+    for f in doc.get("features") or []:
+        geom = f.get("geometry") or {}
+        coords = geom.get("coordinates")
+        if not coords or len(coords) < 2:
+            continue
+        p = f.get("properties") or {}
+        mag = p.get("mag")
+        fid = f.get("id", "")
+        out.append({
+            "eventId": f"usgs:{fid}",
+            "kind": "earthquake",
+            "title": p.get("title") or f"M {mag} - {p.get('place', '')}",
+            "severity": _severity_from_mag(mag),
+            "magnitude": mag,
+            "depthKm": round(coords[2], 3) if len(coords) > 2 and coords[2] is not None else None,
+            "lat": round(float(coords[1]), 3),
+            "lng": round(float(coords[0]), 3),
+            "occurredAt": _iso_ms(p.get("time")),
+            "updatedAt": _iso_ms(p.get("updated") or p.get("time")),
+            "region": p.get("place") or "",
+            "source": "usgs-earthquakes",
+            "license": "Public Domain (USGS)",
+            "officialUrl": p.get("url") or f"https://earthquake.usgs.gov/earthquakes/eventpage/{fid}",
+            "tsunamiFlag": p.get("tsunami") == 1,
+        })
+    return out
+
+
+def _normalize_eonet(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out = []
+    for e in doc.get("events") or []:
+        cats = e.get("categories") or []
+        kind = _EONET_KIND.get(cats[0].get("id")) if cats else None
+        geoms = e.get("geometry") or []
+        if not kind or not geoms:
+            continue
+        g = geoms[-1]
+        if g.get("type") != "Point" or not g.get("coordinates"):
+            continue
+        coords = g["coordinates"]
+        eid = e.get("id", "")
+        out.append({
+            "eventId": f"eonet:{eid}",
+            "kind": kind,
+            "title": e.get("title") or "",
+            "severity": "moderate",
+            "magnitude": None,
+            "depthKm": None,
+            "lat": round(float(coords[1]), 3),
+            "lng": round(float(coords[0]), 3),
+            "occurredAt": g.get("date"),
+            "updatedAt": g.get("date"),
+            "region": "",
+            "source": "nasa-eonet",
+            "license": "Public Domain (NASA Open Data)",
+            "officialUrl": e.get("link") or f"https://eonet.gsfc.nasa.gov/api/v3/events/{eid}",
+            "tsunamiFlag": False,
+        })
+    return out
+
+
+def load_seed_events() -> List[Dict[str, Any]]:
+    """Load bundled verified seed events from package data."""
+    with open(_SEED_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def fetch_live_events(timeout: float = 15.0) -> Dict[str, Any]:
+    """Fetch live events directly from USGS and NASA EONET via stdlib urllib."""
+    events: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
+    for name, url, norm in (
+        ("usgs", USGS_LIVE_URL, _normalize_usgs),
+        ("eonet", EONET_LIVE_URL, _normalize_eonet),
+    ):
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                doc = json.loads(r.read().decode("utf-8"))
+                events.extend(norm(doc))
+        except Exception as ex:
+            errors.append({"source": name, "error": str(ex)})
+    dedup = {}
+    for ev in events:
+        dedup[ev["eventId"]] = ev
+    return {"events": list(dedup.values()), "errors": errors}
+
+
+def _filter_events(events: List[Dict[str, Any]], kind=None, min_magnitude=None,
+                   lat=None, lng=None, radius_km=None, limit=None) -> List[Dict[str, Any]]:
+    r = list(events)
+    if kind:
+        r = [e for e in r if e.get("kind") == kind]
+    if min_magnitude is not None:
+        r = [e for e in r if isinstance(e.get("magnitude"), (int, float)) and e["magnitude"] >= float(min_magnitude)]
+    if lat is not None and lng is not None:
+        r = near(r, float(lat), float(lng), float(radius_km if radius_km is not None else 500.0))
+    else:
+        r.sort(key=lambda e: e.get("occurredAt") or "", reverse=True)
+    if limit is not None:
+        r = r[: max(1, min(500, int(limit)))]
+    return r
 
 
 class PulseClient:
-    def __init__(self, base_url: str = "http://localhost:8787", timeout: float = 10.0):
-        u = urlparse(base_url)
-        if u.scheme == "https":
-            pass
-        elif u.scheme == "http" and u.hostname in _LOCAL_HOSTS:
-            pass
+    """Offline-by-default client reading bundled seed.json, with direct --live USGS+EONET and optional REST api_url."""
+
+    def __init__(self, base_url: Optional[str] = None, timeout: float = 15.0,
+                 api_url: Optional[str] = None, live: bool = False):
+        target = api_url if api_url is not None else base_url
+        if target is not None:
+            u = urlparse(target)
+            if u.scheme == "https":
+                pass
+            elif u.scheme == "http" and u.hostname in _LOCAL_HOSTS:
+                pass
+            else:
+                raise ValueError("base_url must be HTTPS or http://localhost")
+            self.base_url: Optional[str] = target.rstrip("/")
         else:
-            raise ValueError("base_url must be HTTPS or http://localhost")
-        self.base_url = base_url.rstrip("/")
+            self.base_url = None
         self.timeout = timeout
+        self.live = live
+        self._seed: Optional[List[Dict[str, Any]]] = None
 
     def _get(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
+        assert self.base_url is not None
         url = self.base_url + path
         if params:
             q = {k: v for k, v in params.items() if v is not None}
             if q:
                 url += "?" + urlencode(q)
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.URLError as ex:
             raise PulseError(str(ex)) from ex
 
-    def events(self, kind=None, min_magnitude=None, limit=None):
-        return self._get("/v1/events", {"kind": kind, "minMag": min_magnitude, "limit": limit})
+    def _pool(self, live: Optional[bool] = None) -> Dict[str, Any]:
+        use_live = self.live if live is None else bool(live)
+        if use_live:
+            res = fetch_live_events(timeout=self.timeout)
+            fallback = len(res["events"]) == 0
+            if fallback:
+                if self._seed is None:
+                    self._seed = load_seed_events()
+                return {"events": self._seed, "isLive": False, "fallback": True, "errors": res["errors"]}
+            return {"events": res["events"], "isLive": True, "fallback": False, "errors": res["errors"]}
+        if self._seed is None:
+            self._seed = load_seed_events()
+        return {"events": self._seed, "isLive": False, "fallback": False, "errors": []}
 
-    def event(self, id):
-        return self._get("/v1/events/" + quote(str(id), safe=""))
+    def events(self, kind=None, min_magnitude=None, limit=None,
+               lat=None, lng=None, radius_km=None, live: Optional[bool] = None):
+        if self.base_url is not None:
+            params = {
+                "kind": kind, "minMag": min_magnitude, "limit": limit,
+                "lat": lat, "lng": lng, "radiusKm": radius_km,
+                "live": "1" if (self.live if live is None else live) else None,
+            }
+            return self._get("/v1/events", params)
+        ctx = self._pool(live=live)
+        filtered = _filter_events(
+            ctx["events"], kind=kind, min_magnitude=min_magnitude,
+            lat=lat, lng=lng, radius_km=radius_km, limit=limit,
+        )
+        out: Dict[str, Any] = {"count": len(filtered), "events": filtered}
+        if self.live if live is None else live:
+            out.update({"isLive": ctx["isLive"], "fallback": ctx["fallback"], "errors": ctx["errors"]})
+        return out
+
+    def near(self, lat: float, lng: float, radius_km: float = 500.0,
+             kind=None, min_magnitude=None, limit=None, live: Optional[bool] = None):
+        if self.base_url is not None:
+            params = {
+                "lat": lat, "lng": lng, "radiusKm": radius_km,
+                "kind": kind, "minMag": min_magnitude, "limit": limit,
+                "live": "1" if (self.live if live is None else live) else None,
+            }
+            return self._get("/v1/events/near", params)
+        return self.events(kind=kind, min_magnitude=min_magnitude, limit=limit,
+                           lat=lat, lng=lng, radius_km=radius_km, live=live)
+
+    def event(self, id: str, live: Optional[bool] = None):
+        if self.base_url is not None:
+            params = {"live": "1"} if (self.live if live is None else live) else None
+            return self._get("/v1/events/" + quote(str(id), safe=""), params)
+        ctx = self._pool(live=live)
+        for ev in ctx["events"]:
+            if ev.get("eventId") == id:
+                return ev
+        raise PulseError(f"Event not found: {id}")
 
     def sources(self):
-        return self._get("/v1/sources")
+        if self.base_url is not None:
+            return self._get("/v1/sources")
+        return {"sources": _SOURCES}
 
-    def summary(self):
-        return self._get("/v1/summary")
+    def summary(self, kind=None, min_magnitude=None, live: Optional[bool] = None):
+        if self.base_url is not None:
+            params = {
+                "kind": kind, "minMag": min_magnitude,
+                "live": "1" if (self.live if live is None else live) else None,
+            }
+            return self._get("/v1/summary", params)
+        ctx = self._pool(live=live)
+        filtered = _filter_events(ctx["events"], kind=kind, min_magnitude=min_magnitude)
+        out = seismic_summary(filtered)
+        if self.live if live is None else live:
+            out.update({"isLive": ctx["isLive"], "fallback": ctx["fallback"], "errors": ctx["errors"]})
+        return out

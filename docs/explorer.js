@@ -22,7 +22,7 @@ function drawBase(){var g=$("base");
 for(var x=0;x<=360;x+=30)g.appendChild(el("path",{d:"M"+x+" 0V180",class:"grid"}));
 for(var y=0;y<=180;y+=30)g.appendChild(el("path",{d:"M0 "+y+"H360",class:"grid"}));
 LAND.forEach(function(p){g.appendChild(el("path",{class:"land",d:"M"+p.map(function(c){return X(c[0])+" "+Y(c[1])}).join("L")+"Z"}))})}
-function norm(r){return{eventId:String(r.eventId),kind:r.kind,title:String(r.title||""),severity:r.severity||"low",magnitude:typeof r.magnitude==="number"?r.magnitude:null,depthKm:r.depthKm,lat:+r.lat,lng:+r.lng,occurredAt:r.occurredAt,region:r.region||"",source:r.source||"",license:r.license||"",officialUrl:r.officialUrl||"",tsunamiFlag:!!r.tsunamiFlag}}
+function norm(r){return{eventId:String(r.eventId),kind:r.kind,title:String(r.title||""),severity:r.severity||"low",magnitude:typeof r.magnitude==="number"?r.magnitude:null,depthKm:r.depthKm,lat:r.lat==null?NaN:+r.lat,lng:r.lng==null?NaN:+r.lng,occurredAt:r.occurredAt,region:r.region||"",source:r.source||"",license:r.license||"",officialUrl:r.officialUrl||"",tsunamiFlag:!!r.tsunamiFlag}}
 function safeUrl(u){return /^https:\/\//.test(u)?u:""}
 function radius(e){var m=e.magnitude;return m==null?1.2:Math.max(1,m*0.9)}
 function visible(){return events.filter(function(e){return active.has(e.kind)&&(e.magnitude==null||e.magnitude>=minMag)&&isFinite(e.lat)&&isFinite(e.lng)})}

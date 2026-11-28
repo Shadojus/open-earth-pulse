@@ -8,8 +8,8 @@ export interface HazardEvent {
   severity: Severity;
   magnitude: number | null;
   depthKm: number | null;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
   occurredAt: string | null;
   updatedAt: string | null;
   region: string;
@@ -44,14 +44,17 @@ export interface SeismicSummary {
   formula: string;
 }
 
+export const DEFAULT_DB: string;
 export const SOURCES: any;
 export const ALLOWED_HOSTS: readonly string[];
 export const KINDS: readonly HazardKind[];
 export const SEVERITIES: readonly Severity[];
-export const LIVE_URLS: Record<'usgs' | 'emsc' | 'eonet' | 'nws' | 'gdacs', string>;
+export const LIVE_URLS: Record<'usgs' | 'emsc' | 'eonet' | 'nws' | 'dwd' | 'gdacs', string>;
 export const NORMALIZERS: Record<string, (doc: any) => HazardEvent[]>;
 
-export function seedEvents(): HazardEvent[];
+export function readSqliteEvents(dbPath?: string): HazardEvent[];
+export function seedEvents(opts?: { dbPath?: string; seedOnly?: boolean }): HazardEvent[];
+export function geojsonCentroid(geometry: any): [number | null, number | null];
 export function isAllowedUrl(url: string): boolean;
 export function energyJoules(magnitude: number): number;
 export function severityFromMagnitude(m: number): Severity;
@@ -59,6 +62,7 @@ export function normalizeUsgs(doc: any): HazardEvent[];
 export function normalizeEmsc(doc: any): HazardEvent[];
 export function normalizeEonet(doc: any): HazardEvent[];
 export function normalizeNws(doc: any): HazardEvent[];
+export function normalizeDwdWfs(doc: any): HazardEvent[];
 export function normalizeDwdCap(xml: string): HazardEvent[];
 export function normalizeGdacs(doc: any): HazardEvent[];
 export function fetchAllowed(url: string, opts?: { fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<any>;

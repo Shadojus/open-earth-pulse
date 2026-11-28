@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { isIPv6 } from 'node:net';
-import { SOURCES, KINDS, SEVERITIES, seedEvents, queryEvents, getEvent, seismicSummary } from './index.mjs';
+import { SOURCES, KINDS, SEVERITIES, seedEvents, queryEvents, getEvent, seismicSummary, fetchLive } from './index.mjs';
 
 /** Rate limiter keyed by IPv4 address or IPv6 /64 prefix. */
 export class RateLimiter {
@@ -32,6 +32,7 @@ export class RateLimiter {
 export function openApiSpec(serverUrl = 'http://localhost:8787') {
   const q = (name, schema, description) => ({ name, in: 'query', required: false, schema, description });
   const ok = (ref) => ({ 200: { description: 'OK', content: { 'application/json': { schema: ref } } } });
+  const liveParam = q('live', { type: 'string', enum: ['0', '1', 'true', 'false'] }, 'Fetch live upstream feeds (cached 60s)');
   return {
     openapi: '3.1.0',
     info: { title: 'open-earth-pulse', version: '1.0.0', description: 'Unified multi-hazard feed (USGS, EMSC, NASA EONET, NOAA NWS, DWD, GDACS).', license: { name: 'MIT', identifier: 'MIT' } },
@@ -46,28 +47,47 @@ export function openApiSpec(serverUrl = 'http://localhost:8787') {
           parameters: [
             q('kind', { enum: KINDS }, 'Hazard kind'), q('severity', { enum: SEVERITIES }, 'Severity'),
             q('minMag', { type: 'number' }, 'Minimum magnitude'), q('lat', { type: 'number' }), q('lng', { type: 'number' }),
-            q('radiusKm', { type: 'number' }), q('limit', { type: 'integer', minimum: 1, maximum: 500 }),
+            q('radiusKm', { type: 'number' }), q('limit', { type: 'integer', minimum: 1, maximum: 500 }), liveParam,
           ],
           responses: ok({ $ref: '#/components/schemas/EventList' }),
+        },
+      },
+      '/v1/events/near': {
+        get: {
+          operationId: 'nearEvents',
+          parameters: [
+            { name: 'lat', in: 'query', required: true, schema: { type: 'number' } },
+            { name: 'lng', in: 'query', required: true, schema: { type: 'number' } },
+            q('radiusKm', { type: 'number', default: 500 }), q('kind', { enum: KINDS }),
+            q('minMag', { type: 'number' }), q('limit', { type: 'integer', minimum: 1, maximum: 500 }), liveParam,
+          ],
+          responses: { ...ok({ $ref: '#/components/schemas/EventList' }), 400: { description: 'Invalid coordinates' } },
         },
       },
       '/v1/events/{id}': {
         get: {
           operationId: 'getEvent',
-          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, liveParam],
           responses: { ...ok({ $ref: '#/components/schemas/HazardEvent' }), 404: { description: 'Not found' } },
         },
       },
-      '/v1/summary': { get: { operationId: 'summary', responses: ok({ type: 'object' }) } },
+      '/v1/summary': {
+        get: {
+          operationId: 'summary',
+          parameters: [q('kind', { enum: KINDS }), q('minMag', { type: 'number' }), liveParam],
+          responses: ok({ type: 'object' }),
+        },
+      },
     },
     components: {
       schemas: {
         HazardEvent: {
           type: 'object',
-          required: ['eventId', 'kind', 'title', 'severity', 'lat', 'lng'],
+          required: ['eventId', 'kind', 'title', 'severity'],
           properties: {
             eventId: { type: 'string' }, kind: { enum: KINDS }, title: { type: 'string' }, severity: { enum: SEVERITIES },
-            magnitude: { type: ['number', 'null'] }, depthKm: { type: ['number', 'null'] }, lat: { type: 'number' }, lng: { type: 'number' },
+            magnitude: { type: ['number', 'null'] }, depthKm: { type: ['number', 'null'] },
+            lat: { type: ['number', 'null'] }, lng: { type: ['number', 'null'] },
             occurredAt: { type: ['string', 'null'], format: 'date-time' }, updatedAt: { type: ['string', 'null'], format: 'date-time' },
             region: { type: 'string' }, source: { type: 'string' }, license: { type: 'string' }, officialUrl: { type: 'string', format: 'uri' },
             tsunamiFlag: { type: 'boolean' },
@@ -79,7 +99,43 @@ export function openApiSpec(serverUrl = 'http://localhost:8787') {
   };
 }
 
-export function createApp({ events = seedEvents(), limiter = new RateLimiter(), getEvents } = {}) {
+const wantsLive = (sp, defaultLive) => {
+  const v = sp.get('live');
+  if (v == null) return defaultLive;
+  return v === '1' || v.toLowerCase() === 'true';
+};
+
+export function createApp({
+  events = seedEvents(),
+  limiter = new RateLimiter(),
+  getEvents,
+  fetchLiveImpl = fetchLive,
+  liveCacheMs = 60_000,
+  defaultLive = false,
+  now = () => Date.now(),
+} = {}) {
+  let liveCache = null;
+
+  async function resolveData(live) {
+    if (live) {
+      const t = now();
+      if (!liveCache || t - liveCache.fetchedAt >= liveCacheMs) {
+        const res = await fetchLiveImpl();
+        const fallback = res.events.length === 0;
+        liveCache = {
+          fetchedAt: t,
+          events: fallback ? events : res.events,
+          isLive: !fallback,
+          fallback,
+          errors: res.errors,
+        };
+      }
+      return liveCache;
+    }
+    const list = getEvents ? await getEvents() : events;
+    return { events: list, isLive: false, fallback: false, errors: [] };
+  }
+
   return createServer(async (req, res) => {
     const send = (status, body, extra = {}) => {
       const text = JSON.stringify(body);
@@ -94,25 +150,50 @@ export function createApp({ events = seedEvents(), limiter = new RateLimiter(), 
       res.end(req.method === 'HEAD' ? undefined : text);
     };
     try {
-      if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'if-none-match' }); return res.end(); }
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'if-none-match' });
+        return res.end();
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, { error: 'method_not_allowed' }, { allow: 'GET, HEAD, OPTIONS' });
       const rl = limiter.check(req.socket.remoteAddress);
       if (!rl.allowed) return send(429, { error: 'rate_limited' }, { 'retry-after': String(rl.retryAfterSec) });
       const url = new URL(req.url, 'http://localhost');
       const p = url.pathname.replace(/\/+$/, '') || '/';
-      const data = getEvents ? await getEvents() : events;
-      if (p === '/health') return send(200, { status: 'ok', events: data.length });
+
+      // Static/metadata endpoints MUST NEVER trigger upstream live fetches.
+      if (p === '/health') return send(200, { status: 'ok', events: events.length, liveCached: Boolean(liveCache) });
       if (p === '/openapi.json') return send(200, openApiSpec(`http://${req.headers.host ?? 'localhost:8787'}`));
       if (p === '/v1/sources') return send(200, SOURCES);
-      if (p === '/v1/summary') return send(200, seismicSummary(queryEvents(data, { ...Object.fromEntries(url.searchParams), limit: 500 })));
+
+      const live = wantsLive(url.searchParams, defaultLive);
+      const liveMeta = (ctx) => (live ? { isLive: ctx.isLive, fallback: ctx.fallback, errors: ctx.errors } : {});
+
+      if (p === '/v1/summary') {
+        const ctx = await resolveData(live);
+        const s = seismicSummary(queryEvents(ctx.events, { ...Object.fromEntries(url.searchParams), limit: 500 }));
+        return send(200, { ...s, ...liveMeta(ctx) });
+      }
+      if (p === '/v1/events/near') {
+        const lat = Number(url.searchParams.get('lat'));
+        const lng = Number(url.searchParams.get('lng'));
+        if (url.searchParams.get('lat') == null || url.searchParams.get('lng') == null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+          return send(400, { error: 'invalid_coordinates' });
+        }
+        const ctx = await resolveData(live);
+        const params = Object.fromEntries(url.searchParams);
+        const list = queryEvents(ctx.events, { ...params, lat, lng, radiusKm: params.radiusKm ?? params.radius ?? 500 });
+        return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
+      }
       if (p === '/v1/events') {
-        const list = queryEvents(data, Object.fromEntries(url.searchParams));
-        return send(200, { count: list.length, events: list });
+        const ctx = await resolveData(live);
+        const list = queryEvents(ctx.events, Object.fromEntries(url.searchParams));
+        return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
       }
       const m = p.match(/^\/v1\/events\/(.+)$/);
       if (m) {
-        const ev = getEvent(decodeURIComponent(m[1]), data);
-        return ev ? send(200, ev) : send(404, { error: 'not_found' });
+        const ctx = await resolveData(live);
+        const ev = getEvent(decodeURIComponent(m[1]), ctx.events);
+        return ev ? send(200, live ? { ...ev, ...liveMeta(ctx) } : ev) : send(404, { error: 'not_found', ...liveMeta(ctx) });
       }
       return send(404, { error: 'not_found' });
     } catch (e) {

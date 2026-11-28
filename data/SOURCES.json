@@ -8,6 +8,7 @@
     "eonet.gsfc.nasa.gov",
     "api.weather.gov",
     "opendata.dwd.de",
+    "maps.dwd.de",
     "www.gdacs.org"
   ],
   "sources": [
@@ -19,6 +20,7 @@
       "endpoints": {
         "feedAllDay": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson",
         "feedM25Day": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson",
+        "feedM45Month": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_month.geojson",
         "fdsnQuery": "https://earthquake.usgs.gov/fdsnws/event/1/query"
       },
       "kinds": ["earthquake", "tsunami"],
@@ -36,7 +38,7 @@
       "organization": "European-Mediterranean Seismological Centre (EMSC)",
       "host": "www.seismicportal.eu",
       "endpoints": {
-        "fdsnQuery": "https://www.seismicportal.eu/fdsnws/event/1/query"
+        "fdsnQuery": "https://www.seismicportal.eu/fdsnws/event/1/query?format=json&limit=50&minmag=2.5"
       },
       "kinds": ["earthquake", "tsunami"],
       "format": "FDSN Event Web Service (GeoJSON / QuakeML)",
@@ -45,7 +47,7 @@
       "attribution": "Data provided by EMSC-CSEM (https://www.seismicportal.eu)",
       "documentationUrl": "https://www.seismicportal.eu/fdsn-wsevent.html",
       "corsEnabled": true,
-      "liveFetcher": false
+      "liveFetcher": true
     },
     {
       "id": "nasa-eonet",
@@ -66,24 +68,25 @@
       "liveFetcher": true
     },
     {
-      "id": "dwd-cap-alerts",
-      "name": "DWD Common Alerting Protocol (CAP) Weather Warnings",
+      "id": "dwd-cap",
+      "name": "DWD WarnWetter WFS & CAP Weather Warnings",
       "organization": "Deutscher Wetterdienst (DWD)",
-      "host": "opendata.dwd.de",
+      "host": "maps.dwd.de",
       "endpoints": {
+        "wfsWarnings": "https://maps.dwd.de/geoserver/dwd/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=dwd:Warnungen_Gemeinden&outputFormat=application/json&count=50",
         "capAlerts": "https://opendata.dwd.de/weather/alerts/cap/"
       },
       "kinds": ["weather-alert", "severe-storm", "flood"],
-      "format": "OASIS CAP v1.2 XML / ZIP",
+      "format": "OGC WFS GeoJSON / OASIS CAP v1.2 XML",
       "license": "CC BY 4.0 (DWD Open Data / GeoNutzV)",
       "spdx": "CC-BY-4.0",
       "attribution": "Quelle: Deutscher Wetterdienst (DWD)",
       "documentationUrl": "https://www.dwd.de/EN/ourservices/opendata/opendata.html",
-      "corsEnabled": false,
-      "liveFetcher": false
+      "corsEnabled": true,
+      "liveFetcher": true
     },
     {
-      "id": "nws-alerts",
+      "id": "noaa-nws",
       "name": "NOAA National Weather Service Active Alerts API",
       "organization": "National Oceanic and Atmospheric Administration (NOAA / NWS)",
       "host": "api.weather.gov",
@@ -101,22 +104,23 @@
       "liveFetcher": true
     },
     {
-      "id": "gdacs-events",
+      "id": "gdacs",
       "name": "Global Disaster Alert and Coordination System (GDACS)",
       "organization": "United Nations OCHA & European Commission Joint Research Centre",
       "host": "www.gdacs.org",
       "endpoints": {
+        "searchEvents": "https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH",
         "portal": "https://www.gdacs.org",
         "rss": "https://www.gdacs.org/xml/rss.xml"
       },
       "kinds": ["earthquake", "volcano", "severe-storm", "flood", "tsunami", "wildfire"],
-      "format": "GeoRSS / GDACS CAP XML",
+      "format": "GDACS GeoJSON API / GeoRSS",
       "license": "GDACS Open Humanitarian Attribution Policy",
       "spdx": "LicenseRef-GDACS-Open",
       "attribution": "Global Disaster Alert and Coordination System (UN OCHA / EC JRC)",
       "documentationUrl": "https://www.gdacs.org/Knowledge/overview.aspx",
-      "corsEnabled": false,
-      "liveFetcher": false
+      "corsEnabled": true,
+      "liveFetcher": true
     }
   ]
 }

@@ -1,3 +1,4 @@
+"""CLI for shadojus-earth-pulse (offline bundled seed by default, --live direct USGS+EONET, or --api-url REST)."""
 import argparse
 import json
 import sys
@@ -7,27 +8,66 @@ from .client import PulseClient, PulseError
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="open-earth-pulse")
-    p.add_argument("--base-url", default="http://localhost:8787")
+    p.add_argument("--api-url", "--base-url", dest="api_url", default=None,
+                   help="Optional Open Earth Pulse REST API URL (default: offline bundled seed)")
+    p.add_argument("--live", action="store_true", default=False,
+                   help="Fetch live USGS + NASA EONET feeds directly")
+    p.add_argument("--json", action="store_true", default=False, help="Output JSON")
+
     sub = p.add_subparsers(dest="cmd", required=True)
-    e = sub.add_parser("events")
+
+    def add_common(sp):
+        sp.add_argument("--api-url", "--base-url", dest="api_url", default=argparse.SUPPRESS)
+        sp.add_argument("--live", action="store_true", default=argparse.SUPPRESS)
+        sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+    e = sub.add_parser("events", aliases=["feed"], help="List hazard events")
     e.add_argument("--kind")
-    e.add_argument("--min-magnitude", type=float)
+    e.add_argument("--min-mag", "--min-magnitude", dest="min_magnitude", type=float)
     e.add_argument("--limit", type=int)
-    g = sub.add_parser("event")
+    add_common(e)
+
+    n = sub.add_parser("near", help="Find events near <lat>,<lng> or <lat> <lng>")
+    n.add_argument("coords", nargs="+")
+    n.add_argument("--radius", "--radius-km", dest="radius_km", type=float, default=500.0)
+    n.add_argument("--kind")
+    n.add_argument("--min-mag", "--min-magnitude", dest="min_magnitude", type=float)
+    n.add_argument("--limit", type=int)
+    add_common(n)
+
+    g = sub.add_parser("event", help="Get one event by eventId")
     g.add_argument("id")
-    sub.add_parser("sources")
-    sub.add_parser("summary")
+    add_common(g)
+
+    s_src = sub.add_parser("sources", help="List data sources")
+    add_common(s_src)
+
+    s_sum = sub.add_parser("summary", help="Seismic summary")
+    s_sum.add_argument("--kind")
+    s_sum.add_argument("--min-mag", "--min-magnitude", dest="min_magnitude", type=float)
+    add_common(s_sum)
+
     a = p.parse_args(argv)
     try:
-        c = PulseClient(a.base_url)
-        if a.cmd == "events":
-            r = c.events(a.kind, a.min_magnitude, a.limit)
+        c = PulseClient(api_url=getattr(a, "api_url", None), live=bool(getattr(a, "live", False)))
+        if a.cmd in ("events", "feed"):
+            r = c.events(kind=a.kind, min_magnitude=a.min_magnitude, limit=a.limit)
+        elif a.cmd == "near":
+            parts = a.coords
+            if len(parts) == 1 and "," in parts[0]:
+                lat_s, lng_s = parts[0].split(",", 1)
+            elif len(parts) >= 2:
+                lat_s, lng_s = parts[0].rstrip(","), parts[1]
+            else:
+                raise ValueError("near requires <lat>,<lng> or <lat> <lng>")
+            r = c.near(float(lat_s), float(lng_s), radius_km=a.radius_km,
+                       kind=a.kind, min_magnitude=a.min_magnitude, limit=a.limit)
         elif a.cmd == "event":
             r = c.event(a.id)
         elif a.cmd == "sources":
             r = c.sources()
         else:
-            r = c.summary()
+            r = c.summary(kind=getattr(a, "kind", None), min_magnitude=getattr(a, "min_magnitude", None))
     except (PulseError, ValueError) as ex:
         print("error: %s" % ex, file=sys.stderr)
         return 1

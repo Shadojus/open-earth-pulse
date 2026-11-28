@@ -24,7 +24,7 @@ seismicSummary(queryEvents(seedEvents(), { kind: 'earthquake', minMag: 5 }));
 
 ## REST
 
-`/health`, `/openapi.json`, `/v1/sources`, `/v1/events` (`kind, severity, minMag, lat, lng, radiusKm, limit`), `/v1/events/:id`, `/v1/summary`.
+`/health`, `/openapi.json`, `/v1/sources`, `/v1/events` (`kind, severity, minMag, lat, lng, radiusKm, limit, live`), `/v1/events/near`, `/v1/events/:id`, `/v1/summary`.
 
 ## MCP
 
@@ -36,14 +36,14 @@ Tools: `list_events`, `get_event`, `seismic_summary`, `magnitude_energy`. JSON-R
 
 ## Python
 
-`pip install ./python` → `from shadojus_earth_pulse import PulseClient` (stdlib only).
+`pip install ./python` → `from shadojus_earth_pulse import PulseClient` (stdlib only; offline bundled seed by default, `--live` fetches USGS + NASA EONET directly, or pass `--api-url` for a local REST server).
 
 ## Security
 
-Outbound fetches are HTTPS-only to an allowlist (`earthquake.usgs.gov`, `www.seismicportal.eu`, `eonet.gsfc.nasa.gov`, `api.weather.gov`, `opendata.dwd.de`, `www.gdacs.org`); no redirects, no credentials.
+Outbound fetches are HTTPS-only to an allowlist (`earthquake.usgs.gov`, `www.seismicportal.eu`, `eonet.gsfc.nasa.gov`, `api.weather.gov`, `opendata.dwd.de`, `maps.dwd.de`, `www.gdacs.org`); no redirects, no credentials.
 
 ## Data & licenses
 
-See `data/SOURCES.json`. Seed data is illustrative; for life-safety decisions use official agency warnings.
+See `data/SOURCES.json`. Bundled `data/seed.json` contains real verified agency events with official URLs; for life-safety decisions always consult official agency warnings directly.
 
 MIT

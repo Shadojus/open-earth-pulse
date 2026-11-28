@@ -1,8 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
 const dataUrl = (f) => new URL(`../data/${f}`, import.meta.url);
 const load = (f) => JSON.parse(readFileSync(dataUrl(f), 'utf8'));
 
+export const DEFAULT_DB = process.env.OPEN_EARTH_PULSE_DB || fileURLToPath(dataUrl('pulse.sqlite'));
 export const SOURCES = load('SOURCES.json');
 export const ALLOWED_HOSTS = Object.freeze([...SOURCES.allowlistedHosts]);
 export const KINDS = Object.freeze([
@@ -10,9 +13,39 @@ export const KINDS = Object.freeze([
 ]);
 export const SEVERITIES = Object.freeze(['minor', 'moderate', 'severe', 'extreme']);
 
-let _seed;
-export function seedEvents() {
-  return (_seed ??= load('seed.json'));
+let _seedJson;
+export function readSqliteEvents(dbPath = DEFAULT_DB) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const rows = db.prepare(`SELECT event_id, kind, title, severity, magnitude, depth_km, lat, lng,
+      occurred_at, updated_at, region, source, license, official_url, tsunami_flag FROM events`).all();
+    return rows.map((r) => ({
+      eventId: r.event_id,
+      kind: r.kind,
+      title: r.title,
+      severity: r.severity,
+      magnitude: r.magnitude ?? null,
+      depthKm: r.depth_km ?? null,
+      lat: r.lat ?? null,
+      lng: r.lng ?? null,
+      occurredAt: r.occurred_at ?? null,
+      updatedAt: r.updated_at ?? null,
+      region: r.region ?? '',
+      source: r.source ?? '',
+      license: r.license ?? '',
+      officialUrl: r.official_url ?? '',
+      tsunamiFlag: Boolean(r.tsunami_flag),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+export function seedEvents({ dbPath = DEFAULT_DB, seedOnly = false } = {}) {
+  if (!seedOnly && dbPath && existsSync(dbPath)) {
+    return readSqliteEvents(dbPath);
+  }
+  return (_seedJson ??= load('seed.json'));
 }
 
 /** HTTPS-only, allowlisted host, no credentials, no raw IPs. */
@@ -36,8 +69,28 @@ export function severityFromMagnitude(m) {
   return 'minor';
 }
 
-const iso = (t) => (t == null ? null : new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z'));
+const iso = (t) => {
+  if (t == null || t === '') return null;
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().replace(/\.\d{3}Z$/, 'Z');
+};
 const r3 = (n) => Math.round(n * 1000) / 1000;
+
+/** Compute [lat, lng] centroid for Point, Polygon, MultiPolygon, or [null, null] if absent. */
+export function geojsonCentroid(geometry) {
+  if (!geometry || !geometry.coordinates) return [null, null];
+  const pts = [];
+  const collect = (arr) => {
+    if (!Array.isArray(arr)) return;
+    if (typeof arr[0] === 'number' && typeof arr[1] === 'number') { pts.push(arr); return; }
+    for (const x of arr) collect(x);
+  };
+  collect(geometry.coordinates);
+  if (!pts.length) return [null, null];
+  const lng = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const lat = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  return Number.isFinite(lat) && Number.isFinite(lng) ? [r3(lat), r3(lng)] : [null, null];
+}
 
 // ---------- normalizers ----------
 export function normalizeUsgs(fc) {
@@ -80,10 +133,14 @@ export function normalizeEonet(doc) {
   for (const e of doc?.events ?? []) {
     const kind = EONET_KIND[e.categories?.[0]?.id];
     const g = e.geometry?.[e.geometry.length - 1];
-    if (!kind || !g || g.type !== 'Point') continue;
+    if (!kind || !g) continue;
+    const [lat, lng] = g.type === 'Point' && Array.isArray(g.coordinates)
+      ? [r3(g.coordinates[1]), r3(g.coordinates[0])]
+      : geojsonCentroid(g);
+    if (lat == null || lng == null) continue;
     out.push({
-      eventId: `eonet:${e.id}`, kind, title: e.title, severity: 'moderate', magnitude: g.magnitudeValue ?? null,
-      depthKm: null, lat: r3(g.coordinates[1]), lng: r3(g.coordinates[0]), occurredAt: iso(g.date),
+      eventId: `eonet:${e.id}`, kind, title: e.title, severity: 'moderate', magnitude: null,
+      depthKm: null, lat, lng, occurredAt: iso(g.date),
       updatedAt: iso(g.date), region: '', source: 'nasa-eonet', license: 'Public Domain (NASA Open Data)',
       officialUrl: e.link ?? `https://eonet.gsfc.nasa.gov/api/v3/events/${e.id}`, tsunamiFlag: false,
     });
@@ -96,18 +153,39 @@ export function normalizeNws(fc) {
   const out = [];
   for (const f of fc?.features ?? []) {
     const p = f.properties ?? {};
-    let c = f.geometry?.coordinates?.[0];
-    if (Array.isArray(c?.[0])) {
-      const n = c.length;
-      c = [c.reduce((s, x) => s + x[0], 0) / n, c.reduce((s, x) => s + x[1], 0) / n];
-    }
-    if (!Array.isArray(c) || typeof c[0] !== 'number') continue;
+    const [lat, lng] = geojsonCentroid(f.geometry);
+    const isTsunami = /tsunami/i.test(p.event ?? '');
     out.push({
-      eventId: `nws:${p.id ?? f.id}`, kind: 'weather-alert', title: p.headline ?? p.event ?? 'NWS alert',
-      severity: NWS_SEV[p.severity] ?? 'minor', magnitude: null, depthKm: null, lat: r3(c[1]), lng: r3(c[0]),
+      eventId: `nws:${p.id ?? f.id}`, kind: isTsunami ? 'tsunami' : 'weather-alert',
+      title: p.headline ?? p.event ?? 'NWS alert',
+      severity: NWS_SEV[p.severity] ?? 'minor', magnitude: null, depthKm: null, lat, lng,
       occurredAt: iso(p.sent ?? p.effective), updatedAt: iso(p.sent ?? p.effective), region: p.areaDesc ?? '',
       source: 'noaa-nws', license: 'Public Domain (NOAA/NWS)', officialUrl: f.id ?? 'https://api.weather.gov/alerts',
-      tsunamiFlag: /tsunami/i.test(p.event ?? ''),
+      tsunamiFlag: isTsunami,
+    });
+  }
+  return out;
+}
+
+/** DWD WarnWetter GeoServer WFS GeoJSON normalizer (deduplicated by CAP IDENTIFIER). */
+export function normalizeDwdWfs(fc) {
+  const out = [];
+  const seen = new Set();
+  for (const f of fc?.features ?? []) {
+    const p = f.properties ?? {};
+    const rawId = p.IDENTIFIER ?? f.id;
+    if (!rawId || seen.has(rawId)) continue;
+    seen.add(rawId);
+    const [lat, lng] = geojsonCentroid(f.geometry);
+    out.push({
+      eventId: `dwd:${rawId}`, kind: 'weather-alert',
+      title: p.HEADLINE ?? p.EVENT ?? 'DWD alert',
+      severity: NWS_SEV[p.SEVERITY] ?? 'minor', magnitude: null, depthKm: null, lat, lng,
+      occurredAt: iso(p.SENT ?? p.EFFECTIVE), updatedAt: iso(p.SENT ?? p.EFFECTIVE),
+      region: p.NAME ?? p.AREADESC ?? 'Germany',
+      source: 'dwd-cap', license: 'CC BY 4.0 (DWD Open Data / GeoNutzV)',
+      officialUrl: 'https://opendata.dwd.de/weather/alerts/cap/',
+      tsunamiFlag: false,
     });
   }
   return out;
@@ -135,7 +213,8 @@ export function normalizeDwdCap(xml) {
     eventId: `dwd:${id}`, kind: 'weather-alert', title: tag(info, 'headline') ?? tag(info, 'event') ?? 'DWD alert',
     severity: NWS_SEV[tag(info, 'severity')] ?? 'minor', magnitude: null, depthKm: null, lat: r3(lat), lng: r3(lng),
     occurredAt: iso(tag(xml, 'sent')), updatedAt: iso(tag(xml, 'sent')), region: tag(info, 'areaDesc') ?? 'Germany',
-    source: 'dwd-cap', license: 'GeoNutzV (DWD Open Data)', officialUrl: 'https://opendata.dwd.de/weather/alerts/cap/',
+    source: 'dwd-cap', license: 'CC BY 4.0 (DWD Open Data / GeoNutzV)',
+    officialUrl: 'https://www.dwd.de/DE/wetter/warnungen_gemeinden/warnWetter_node.html',
     tsunamiFlag: false,
   }];
 }
@@ -147,31 +226,40 @@ export function normalizeGdacs(fc) {
   for (const f of fc?.features ?? []) {
     const p = f.properties ?? {};
     const kind = GDACS_KIND[p.eventtype];
-    const c = f.geometry?.coordinates;
-    if (!kind || !Array.isArray(c) || typeof c[0] !== 'number') continue;
+    const [lat, lng] = geojsonCentroid(f.geometry);
+    if (!kind || lat == null || lng == null) continue;
     out.push({
-      eventId: `gdacs:${p.eventtype}${p.eventid}`, kind, title: p.name ?? p.htmldescription ?? 'GDACS event',
+      eventId: `gdacs:${p.eventtype}${p.eventid}`, kind, title: p.name ?? p.eventname ?? p.htmldescription ?? 'GDACS event',
       severity: GDACS_SEV[p.alertlevel] ?? 'minor', magnitude: p.eventtype === 'EQ' ? (p.severitydata?.severity ?? null) : null,
-      depthKm: null, lat: r3(c[1]), lng: r3(c[0]), occurredAt: iso(p.fromdate), updatedAt: iso(p.todate ?? p.fromdate),
+      depthKm: null, lat, lng, occurredAt: iso(p.fromdate), updatedAt: iso(p.todate ?? p.fromdate),
       region: p.country ?? '', source: 'gdacs', license: 'GDACS (attribution required)',
-      officialUrl: p.url?.report ?? 'https://www.gdacs.org', tsunamiFlag: p.eventtype === 'TS',
+      officialUrl: p.url?.report ?? `https://www.gdacs.org/report.aspx?eventtype=${p.eventtype}&eventid=${p.eventid}`,
+      tsunamiFlag: p.eventtype === 'TS',
     });
   }
   return out;
 }
 
-export const NORMALIZERS = { usgs: normalizeUsgs, emsc: normalizeEmsc, eonet: normalizeEonet, nws: normalizeNws, gdacs: normalizeGdacs };
+export const NORMALIZERS = {
+  usgs: normalizeUsgs,
+  emsc: normalizeEmsc,
+  eonet: normalizeEonet,
+  nws: normalizeNws,
+  dwd: normalizeDwdWfs,
+  gdacs: normalizeGdacs,
+};
 
 // ---------- live fetch ----------
 export const LIVE_URLS = {
   usgs: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson',
   emsc: 'https://www.seismicportal.eu/fdsnws/event/1/query?format=json&limit=50&minmag=2.5',
   eonet: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=50',
-  nws: 'https://api.weather.gov/alerts/active?severity=Severe,Extreme',
-  gdacs: 'https://www.gdacs.org/gdacsapi/api/events/geteventlist/MAP',
+  nws: 'https://api.weather.gov/alerts/active?severity=Extreme,Severe',
+  dwd: 'https://maps.dwd.de/geoserver/dwd/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=dwd:Warnungen_Gemeinden&outputFormat=application/json&count=50',
+  gdacs: 'https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH',
 };
 
-export async function fetchAllowed(url, { fetchImpl = globalThis.fetch, timeoutMs = 8000 } = {}) {
+export async function fetchAllowed(url, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
   if (!isAllowedUrl(url)) throw new Error(`Blocked URL (not HTTPS allowlisted host): ${url}`);
   const res = await fetchImpl(url, {
     headers: { accept: 'application/json', 'user-agent': 'open-earth-pulse/1.0 (+https://github.com/shadojus/open-earth-pulse)' },
@@ -186,7 +274,12 @@ export async function fetchLive(sources = Object.keys(LIVE_URLS), opts = {}) {
   const events = [];
   const errors = [];
   await Promise.all(sources.map(async (s) => {
-    try { events.push(...NORMALIZERS[s](await fetchAllowed(LIVE_URLS[s], opts))); } catch (e) { errors.push({ source: s, error: e.message }); }
+    try {
+      if (!LIVE_URLS[s] || !NORMALIZERS[s]) throw new Error(`Unknown live source: ${s}`);
+      events.push(...NORMALIZERS[s](await fetchAllowed(LIVE_URLS[s], opts)));
+    } catch (e) {
+      errors.push({ source: s, error: e.message });
+    }
   }));
   return { events: dedupe(events), errors };
 }
@@ -210,10 +303,16 @@ export function queryEvents(events = seedEvents(), q = {}) {
   if (q.kind) r = r.filter((e) => e.kind === q.kind);
   if (q.severity) r = r.filter((e) => e.severity === q.severity);
   if (q.source) r = r.filter((e) => e.source === q.source);
-  if (q.minMag != null && q.minMag !== '') r = r.filter((e) => typeof e.magnitude === 'number' && e.magnitude >= Number(q.minMag));
-  if (q.lat != null && q.lng != null && q.radiusKm != null) {
-    r = r.map((e) => ({ ...e, distanceKm: Math.round(haversineKm(+q.lat, +q.lng, e.lat, e.lng) * 10) / 10 }))
-      .filter((e) => e.distanceKm <= +q.radiusKm).sort((a, b) => a.distanceKm - b.distanceKm);
+  const minMag = q.minMag ?? q.minMagnitude;
+  if (minMag != null && minMag !== '') r = r.filter((e) => typeof e.magnitude === 'number' && e.magnitude >= Number(minMag));
+  const radiusKm = q.radiusKm ?? q.radius;
+  if (q.lat != null && q.lng != null && radiusKm != null) {
+    const qLat = Number(q.lat), qLng = Number(q.lng), rad = Number(radiusKm);
+    r = r
+      .filter((e) => typeof e.lat === 'number' && typeof e.lng === 'number' && Number.isFinite(e.lat) && Number.isFinite(e.lng))
+      .map((e) => ({ ...e, distanceKm: Math.round(haversineKm(qLat, qLng, e.lat, e.lng) * 10) / 10 }))
+      .filter((e) => e.distanceKm <= rad)
+      .sort((a, b) => a.distanceKm - b.distanceKm);
   } else {
     r = [...r].sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''));
   }

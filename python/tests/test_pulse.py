@@ -7,9 +7,16 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from shadojus_earth_pulse import (PulseClient, energy_joules, haversine_km,
-                                  near, seismic_summary)
-from shadojus_earth_pulse import cli
+from shadojus_earth_pulse import (  # noqa: E402
+    PulseClient,
+    PulseError,
+    energy_joules,
+    haversine_km,
+    load_seed_events,
+    near,
+    seismic_summary,
+)
+from shadojus_earth_pulse import cli  # noqa: E402
 
 
 class FakeResp(io.BytesIO):
@@ -33,27 +40,81 @@ class T(unittest.TestCase):
         self.assertEqual(haversine_km(5, 5, 5, 5), 0)
 
     def test_near_and_summary(self):
-        ev = [{"lat": 0, "lng": 0, "magnitude": 5, "tsunamiFlag": True},
-              {"lat": 50, "lng": 50, "magnitude": 6}]
+        ev = [
+            {"kind": "earthquake", "lat": 0, "lng": 0, "magnitude": 5, "tsunamiFlag": True},
+            {"kind": "earthquake", "lat": 50, "lng": 50, "magnitude": 6},
+            {"kind": "weather-alert", "lat": None, "lng": None, "magnitude": None},
+        ]
         self.assertEqual(len(near(ev, 0, 0.1, 50)), 1)
         s = seismic_summary(ev)
-        self.assertEqual(s["count"], 2)
+        self.assertEqual(s["count"], 3)
+        self.assertEqual(s["earthquakeCount"], 2)
         self.assertEqual(s["maxMagnitude"], 6)
         self.assertEqual(s["tsunamiFlags"], 1)
         self.assertAlmostEqual(s["totalEnergyJoules"], energy_joules(5) + energy_joules(6))
 
-    def test_events_url(self):
-        with mock.patch("urllib.request.urlopen", return_value=fake([])) as u:
-            PulseClient().events(kind="earthquake", min_magnitude=5, limit=3)
+    def test_offline_bundled_seed_default(self):
+        """PulseClient() works offline without any running server."""
+        seed = load_seed_events()
+        self.assertGreaterEqual(len(seed), 60)
+        c = PulseClient()
+        res = c.events(kind="earthquake", min_magnitude=5.0, limit=5)
+        self.assertGreater(res["count"], 0)
+        self.assertTrue(all(e["magnitude"] >= 5.0 for e in res["events"]))
+        first = res["events"][0]
+        self.assertEqual(c.event(first["eventId"])["eventId"], first["eventId"])
+        with self.assertRaises(PulseError):
+            c.event("does:not:exist")
+        s = c.summary()
+        self.assertGreater(s["totalEnergyJoules"], 0)
+        self.assertGreaterEqual(len(c.sources()["sources"]), 6)
+
+    def test_live_direct_usgs_and_eonet(self):
+        usgs_payload = {
+            "features": [
+                {
+                    "id": "us_test1",
+                    "geometry": {"coordinates": [140.0, 35.0, 10.0]},
+                    "properties": {"mag": 5.2, "place": "Japan", "time": 1700000000000, "tsunami": 0},
+                }
+            ]
+        }
+        eonet_payload = {
+            "events": [
+                {
+                    "id": "EONET_99",
+                    "title": "Test Volcano",
+                    "categories": [{"id": "volcanoes"}],
+                    "geometry": [{"type": "Point", "date": "2026-11-28T00:00:00Z", "coordinates": [15.0, 37.7]}],
+                }
+            ]
+        }
+
+        def fake_open(req, timeout=15):
+            if "usgs.gov" in req.full_url:
+                return fake(usgs_payload)
+            return fake(eonet_payload)
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+            res = PulseClient(live=True).events()
+        self.assertTrue(res["isLive"])
+        self.assertFalse(res["fallback"])
+        self.assertEqual(res["count"], 2)
+
+    def test_api_url_rest_mode(self):
+        with mock.patch("urllib.request.urlopen", return_value=fake({"count": 0, "events": []})) as u:
+            PulseClient(api_url="http://localhost:8787").events(kind="earthquake", min_magnitude=5, limit=3)
         url = u.call_args[0][0].full_url
         self.assertTrue(url.startswith("http://localhost:8787/v1/events?"))
         for part in ("kind=earthquake", "minMag=5", "limit=3"):
             self.assertIn(part, url)
 
-    def test_other_endpoints(self):
-        c = PulseClient()
+    def test_other_rest_endpoints(self):
+        c = PulseClient("http://localhost:8787")
         with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: fake({"ok": 1})) as u:
-            c.event("usgs:x"); c.sources(); c.summary()
+            c.event("usgs:x")
+            c.sources()
+            c.summary()
         urls = [x[0][0].full_url for x in u.call_args_list]
         self.assertTrue(urls[0].endswith("/v1/events/usgs%3Ax"))
         self.assertTrue(urls[1].endswith("/v1/sources"))
@@ -64,10 +125,18 @@ class T(unittest.TestCase):
             PulseClient("http://example.com")
         PulseClient("https://example.com")
 
-    def test_cli(self):
-        with mock.patch("urllib.request.urlopen", return_value=fake([])), \
-                mock.patch("sys.stdout", new_callable=io.StringIO):
-            self.assertEqual(cli.main(["summary"]), 0)
+    def test_cli_offline_standalone(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = cli.main(["summary"])
+        self.assertEqual(rc, 0)
+        self.assertGreater(json.loads(buf.getvalue())["totalEnergyJoules"], 0)
+
+        buf2 = io.StringIO()
+        with mock.patch("sys.stdout", buf2):
+            rc2 = cli.main(["feed", "--kind", "earthquake", "--min-mag", "5.0", "--limit", "2"])
+        self.assertEqual(rc2, 0)
+        self.assertLessEqual(json.loads(buf2.getvalue())["count"], 2)
 
 
 if __name__ == "__main__":
