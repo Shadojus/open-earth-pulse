@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open Earth Pulse - Planetary Seismic &amp; Hazard Monitor</title>
+<link rel="stylesheet" href="explorer.css"></head>
+<body>
+<header><h1>OPEN EARTH <b>PULSE</b></h1><span class="sub">Planetary Seismic &amp; Hazard Monitor</span><span id="badge" class="badge off">OFFLINE</span></header>
+<main>
+<section class="panel controls">
+<label>Min magnitude: <output id="magOut">0.0</output><input id="mag" type="range" min="0" max="8" step="0.1" value="0"></label>
+<div id="chips" class="chips"></div>
+<div id="count" class="count"></div>
+</section>
+<section class="mapwrap"><svg id="map" viewBox="0 0 360 180" role="img" aria-label="World map of hazard events"><g id="base"></g><g id="rings"></g></svg>
+<div id="detail" class="detail">Select an event on the map.</div></section>
+<section class="panel"><h2>Events</h2><ul id="list" class="list"></ul></section>
+<section class="panel snippets"><h2>Use it</h2><div id="snips"></div></section>
+</main>
+<footer>Data: USGS, NASA EONET, bundled seed. Fully static, no CDN.</footer>
+<script src="explorer.js"></script></body></html>

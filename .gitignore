@@ -1,0 +1,28 @@
+# Node & build artifacts
+node_modules/
+npm-debug.log*
+coverage/
+*.tgz
+
+# Compiled SQLite databases & manifests (generated via `npm run build:data`)
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/*.db
+data/*.manifest.json
+
+# Python bytecode & packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+python/build/
+python/dist/
+python/*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp

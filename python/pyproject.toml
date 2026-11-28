@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shadojus-earth-pulse"
+version = "0.1.0"
+description = "Stdlib-only client and helpers for the Open Earth Pulse API"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+open-earth-pulse = "shadojus_earth_pulse.cli:main"
+
+[tool.setuptools]
+packages = ["shadojus_earth_pulse"]

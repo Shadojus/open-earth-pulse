@@ -1,0 +1,56 @@
+{
+  "name": "@shadojus/open-earth-pulse",
+  "version": "1.0.0",
+  "description": "Zero-dependency planetary seismic & natural hazard monitor, unified feed normalizer, REST server, CLI, and MCP server powered by USGS, EMSC, NASA EONET, NOAA NWS, DWD CAP, and GDACS.",
+  "license": "MIT",
+  "type": "module",
+  "author": "Shadojus",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shadojus/open-earth-pulse.git"
+  },
+  "homepage": "https://shadojus.github.io/open-earth-pulse/",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "open-earth-pulse": "./src/cli.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./server": "./src/server.mjs",
+    "./mcp": "./src/mcp.mjs"
+  },
+  "files": [
+    "src/",
+    "data/SOURCES.json",
+    "data/seed.json",
+    "tools/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node ./src/cli.mjs serve",
+    "mcp": "node ./src/cli.mjs --mcp",
+    "build:data": "node ./tools/build-data.mjs"
+  },
+  "keywords": [
+    "earthquake",
+    "seismic",
+    "hazards",
+    "usgs",
+    "nasa-eonet",
+    "nws",
+    "dwd",
+    "emsc",
+    "gdacs",
+    "mcp",
+    "geojson",
+    "zero-dependency"
+  ],
+  "dependencies": {}
+}

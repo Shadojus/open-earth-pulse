@@ -1,0 +1,122 @@
+{
+  "schemaVersion": "1.0.0",
+  "project": "@shadojus/open-earth-pulse",
+  "updatedAt": "2026-11-28T00:00:00Z",
+  "allowlistedHosts": [
+    "earthquake.usgs.gov",
+    "www.seismicportal.eu",
+    "eonet.gsfc.nasa.gov",
+    "api.weather.gov",
+    "opendata.dwd.de",
+    "www.gdacs.org"
+  ],
+  "sources": [
+    {
+      "id": "usgs-earthquakes",
+      "name": "USGS Earthquake Hazards Program",
+      "organization": "United States Geological Survey (USGS)",
+      "host": "earthquake.usgs.gov",
+      "endpoints": {
+        "feedAllDay": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson",
+        "feedM25Day": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson",
+        "fdsnQuery": "https://earthquake.usgs.gov/fdsnws/event/1/query"
+      },
+      "kinds": ["earthquake", "tsunami"],
+      "format": "GeoJSON FeatureCollection (RFC 7946)",
+      "license": "Public Domain (USGS / 17 U.S.C. § 105)",
+      "spdx": "CC0-1.0",
+      "attribution": "Credit: U.S. Geological Survey, Department of the Interior/USGS",
+      "documentationUrl": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php",
+      "corsEnabled": true,
+      "liveFetcher": true
+    },
+    {
+      "id": "emsc-seismic",
+      "name": "EMSC-CSEM Euro-Med Seismic Portal",
+      "organization": "European-Mediterranean Seismological Centre (EMSC)",
+      "host": "www.seismicportal.eu",
+      "endpoints": {
+        "fdsnQuery": "https://www.seismicportal.eu/fdsnws/event/1/query"
+      },
+      "kinds": ["earthquake", "tsunami"],
+      "format": "FDSN Event Web Service (GeoJSON / QuakeML)",
+      "license": "CC BY 4.0 (Open Scientific Attribution)",
+      "spdx": "CC-BY-4.0",
+      "attribution": "Data provided by EMSC-CSEM (https://www.seismicportal.eu)",
+      "documentationUrl": "https://www.seismicportal.eu/fdsn-wsevent.html",
+      "corsEnabled": true,
+      "liveFetcher": false
+    },
+    {
+      "id": "nasa-eonet",
+      "name": "NASA Earth Observatory Natural Event Tracker (EONET v3)",
+      "organization": "National Aeronautics and Space Administration (NASA GSFC)",
+      "host": "eonet.gsfc.nasa.gov",
+      "endpoints": {
+        "events": "https://eonet.gsfc.nasa.gov/api/v3/events",
+        "openEvents": "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=50"
+      },
+      "kinds": ["wildfire", "volcano", "severe-storm", "flood", "sea-ice"],
+      "format": "EONET v3 JSON / GeoJSON",
+      "license": "Public Domain (NASA Open Data Policy)",
+      "spdx": "CC0-1.0",
+      "attribution": "NASA Earth Observatory Natural Event Tracker (EONET)",
+      "documentationUrl": "https://eonet.gsfc.nasa.gov/docs/v3",
+      "corsEnabled": true,
+      "liveFetcher": true
+    },
+    {
+      "id": "dwd-cap-alerts",
+      "name": "DWD Common Alerting Protocol (CAP) Weather Warnings",
+      "organization": "Deutscher Wetterdienst (DWD)",
+      "host": "opendata.dwd.de",
+      "endpoints": {
+        "capAlerts": "https://opendata.dwd.de/weather/alerts/cap/"
+      },
+      "kinds": ["weather-alert", "severe-storm", "flood"],
+      "format": "OASIS CAP v1.2 XML / ZIP",
+      "license": "CC BY 4.0 (DWD Open Data / GeoNutzV)",
+      "spdx": "CC-BY-4.0",
+      "attribution": "Quelle: Deutscher Wetterdienst (DWD)",
+      "documentationUrl": "https://www.dwd.de/EN/ourservices/opendata/opendata.html",
+      "corsEnabled": false,
+      "liveFetcher": false
+    },
+    {
+      "id": "nws-alerts",
+      "name": "NOAA National Weather Service Active Alerts API",
+      "organization": "National Oceanic and Atmospheric Administration (NOAA / NWS)",
+      "host": "api.weather.gov",
+      "endpoints": {
+        "activeAlerts": "https://api.weather.gov/alerts/active",
+        "extremeSevere": "https://api.weather.gov/alerts/active?severity=Extreme,Severe"
+      },
+      "kinds": ["weather-alert", "severe-storm", "flood", "tsunami", "wildfire"],
+      "format": "GeoJSON FeatureCollection (CAP-JSON-LD)",
+      "license": "Public Domain (NOAA/NWS / 17 U.S.C. § 105)",
+      "spdx": "CC0-1.0",
+      "attribution": "Credit: NOAA / National Weather Service",
+      "documentationUrl": "https://www.weather.gov/documentation/services-web-api",
+      "corsEnabled": true,
+      "liveFetcher": true
+    },
+    {
+      "id": "gdacs-events",
+      "name": "Global Disaster Alert and Coordination System (GDACS)",
+      "organization": "United Nations OCHA & European Commission Joint Research Centre",
+      "host": "www.gdacs.org",
+      "endpoints": {
+        "portal": "https://www.gdacs.org",
+        "rss": "https://www.gdacs.org/xml/rss.xml"
+      },
+      "kinds": ["earthquake", "volcano", "severe-storm", "flood", "tsunami", "wildfire"],
+      "format": "GeoRSS / GDACS CAP XML",
+      "license": "GDACS Open Humanitarian Attribution Policy",
+      "spdx": "LicenseRef-GDACS-Open",
+      "attribution": "Global Disaster Alert and Coordination System (UN OCHA / EC JRC)",
+      "documentationUrl": "https://www.gdacs.org/Knowledge/overview.aspx",
+      "corsEnabled": false,
+      "liveFetcher": false
+    }
+  ]
+}
