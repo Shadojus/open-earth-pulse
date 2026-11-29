@@ -2,6 +2,8 @@
 
 Zero-dependency unified real-time hazard feed: **USGS** earthquakes, **EMSC** SeismicPortal, **NASA EONET v3**, **NOAA NWS** alerts, **DWD CAP** and **GDACS**, normalized into one schema. Ships a library, REST server (OpenAPI 3.1.0, ETag/304, IPv6 /64 rate limiter), CLI, MCP stdio server, a static explorer (`docs/`) and a Python client.
 
+**Live Tool:** <https://open-earth-pulse.shadojus.com> (part of [shadojus.com/open](https://shadojus.com/open)).
+
 Requires Node >= 22.5. No runtime dependencies.
 
 ```sh

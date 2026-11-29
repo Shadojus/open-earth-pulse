@@ -54,6 +54,11 @@ export const NORMALIZERS: Record<string, (doc: any) => HazardEvent[]>;
 
 export function readSqliteEvents(dbPath?: string): HazardEvent[];
 export function seedEvents(opts?: { dbPath?: string; seedOnly?: boolean }): HazardEvent[];
+export function loadWorldVolcanoes(): Array<{
+  id: string; name: string; country: string; continent: string;
+  lat: number; lng: number; elevationM: number | null;
+  type: string; gvpId: string | null; officialUrl: string;
+}>;
 export function geojsonCentroid(geometry: any): [number | null, number | null];
 export function isAllowedUrl(url: string): boolean;
 export function energyJoules(magnitude: number): number;

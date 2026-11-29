@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -14,6 +15,27 @@ export const KINDS = Object.freeze([
 export const SEVERITIES = Object.freeze(['minor', 'moderate', 'severe', 'extreme']);
 
 let _seedJson;
+let _worldVolcanoes;
+
+export function loadWorldVolcanoes() {
+  if (_worldVolcanoes) return _worldVolcanoes;
+  const gzUrl = dataUrl('volcanoes-world.json.gz');
+  if (!existsSync(gzUrl)) return [];
+  const doc = JSON.parse(gunzipSync(readFileSync(gzUrl)).toString('utf8'));
+  _worldVolcanoes = (doc.volcanoes ?? []).map(([id, name, country, continent, lat, lon, elevationM, type, gvpId, url]) => ({
+    id,
+    name,
+    country: country || '',
+    continent: continent || '',
+    lat,
+    lng: lon,
+    elevationM: elevationM ?? null,
+    type: type || 'Volcano',
+    gvpId: gvpId || null,
+    officialUrl: url || 'https://volcano.si.edu/',
+  }));
+  return _worldVolcanoes;
+}
 export function readSqliteEvents(dbPath = DEFAULT_DB) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
@@ -251,9 +273,9 @@ export const NORMALIZERS = {
 
 // ---------- live fetch ----------
 export const LIVE_URLS = {
-  usgs: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson',
-  emsc: 'https://www.seismicportal.eu/fdsnws/event/1/query?format=json&limit=50&minmag=2.5',
-  eonet: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=50',
+  usgs: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson',
+  emsc: 'https://www.seismicportal.eu/fdsnws/event/1/query?format=json&limit=200&minmag=2.5',
+  eonet: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=300',
   nws: 'https://api.weather.gov/alerts/active?severity=Extreme,Severe',
   dwd: 'https://maps.dwd.de/geoserver/dwd/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=dwd:Warnungen_Gemeinden&outputFormat=application/json&count=50',
   gdacs: 'https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH',

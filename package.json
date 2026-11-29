@@ -28,6 +28,7 @@
     "src/",
     "data/SOURCES.json",
     "data/seed.json",
+    "data/volcanoes-world.json.gz",
     "tools/",
     "README.md",
     "LICENSE"
