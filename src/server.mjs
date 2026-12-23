@@ -189,7 +189,7 @@ export function createApp({
       if (p === '/v1/events/near') {
         const lat = Number(url.searchParams.get('lat'));
         const lng = Number(url.searchParams.get('lng'));
-        if (url.searchParams.get('lat') == null || url.searchParams.get('lng') == null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        if (!url.searchParams.get('lat')?.trim() || !url.searchParams.get('lng')?.trim() || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
           return send(400, { error: 'invalid_coordinates' });
         }
         const ctx = await resolveData(live);

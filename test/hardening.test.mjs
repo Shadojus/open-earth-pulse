@@ -4,7 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import * as P from '../src/index.mjs';
 import { createApp, RateLimiter, serve } from '../src/server.mjs';
-import { TOOLS } from '../src/mcp.mjs';
+import { TOOLS, handleMessage } from '../src/mcp.mjs';
 
 const listen = async (app) => {
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
@@ -82,4 +82,39 @@ test('docs do not advertise unpublished package names; explorer has a CSP', () =
     assert.doesNotMatch(read(f), /npx|pip install shadojus/, f);
   }
   assert.match(read('docs/index.html'), /Content-Security-Policy" content="default-src 'none'/);
+});
+
+test('CAP parser stays linear on unclosed tags', () => {
+  const t0 = performance.now();
+  P.normalizeDwdCap('<info>'.repeat(200_000));
+  P.normalizeDwdCap(`<info>${'<polygon>'.repeat(200_000)}</info>`);
+  assert.ok(performance.now() - t0 < 1500);
+});
+
+test('one malformed record does not drop the rest of a source', async () => {
+  let deep = [1, 2];
+  for (let i = 0; i < 3000; i++) deep = [deep];
+  const good = { id: 'ok', geometry: { type: 'Point', coordinates: [1, 2] }, properties: { eventtype: 'FL', eventid: 1, name: 'x' } };
+  const { events, errors } = await P.fetchLive(['gdacs'], {
+    fetchImpl: async () => new Response(JSON.stringify({ features: [null, { geometry: { coordinates: deep }, properties: { eventtype: 'FL' } }, good] })),
+  });
+  assert.equal(errors.length, 0);
+  assert.deepEqual(events.map((e) => e.eventId), ['gdacs:FL1']);
+  assert.deepEqual(P.geojsonCentroid({ coordinates: deep }), [null, null]);
+});
+
+test('empty coordinates are rejected instead of being read as 0,0', async () => {
+  const app = createApp();
+  const base = await listen(app);
+  try { assert.equal((await fetch(`${base}/v1/events/near?lat=&lng=`)).status, 400); } finally { app.close(); }
+});
+
+test('MCP reuses one live fetch for consecutive and concurrent calls', async () => {
+  let calls = 0;
+  const event = { ...P.seedEvents({ seedOnly: true })[0] };
+  const fetchLiveImpl = async () => { calls++; return { events: [event], errors: [] }; };
+  const call = () => handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'seismic_summary', arguments: { live: true } } }, { fetchLiveImpl });
+  await Promise.all([call(), call()]);
+  await call();
+  assert.equal(calls, 1);
 });

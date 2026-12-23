@@ -102,12 +102,12 @@ const r3 = (n) => Math.round(n * 1000) / 1000;
 export function geojsonCentroid(geometry) {
   if (!geometry || !geometry.coordinates) return [null, null];
   const pts = [];
-  const collect = (arr) => {
-    if (!Array.isArray(arr)) return;
+  const collect = (arr, depth) => {
+    if (!Array.isArray(arr) || depth > 8) return;   // MultiPolygon needs 4 levels
     if (typeof arr[0] === 'number' && typeof arr[1] === 'number') { pts.push(arr); return; }
-    for (const x of arr) collect(x);
+    for (const x of arr) collect(x, depth + 1);
   };
-  collect(geometry.coordinates);
+  collect(geometry.coordinates, 0);
   if (!pts.length) return [null, null];
   const lng = pts.reduce((s, p) => s + p[0], 0) / pts.length;
   const lat = pts.reduce((s, p) => s + p[1], 0) / pts.length;
@@ -244,9 +244,19 @@ export function normalizeDwdWfs(fc) {
 
 /** Minimal CAP 1.2 XML (DWD) parser: one <alert> -> events (centroid of first polygon or circle). */
 export function normalizeDwdCap(xml) {
-  const tag = (s, t) => (s.match(new RegExp(`<(?:\\w+:)?${t}>([\\s\\S]*?)</(?:\\w+:)?${t}>`)) ?? [])[1]?.trim();
-  const info = (xml.match(/<(?:\w+:)?info>[\s\S]*?<\/(?:\w+:)?info>/g) ?? []).find((i) => /<(?:\w+:)?language>de/i.test(i)) ??
-    (xml.match(/<(?:\w+:)?info>[\s\S]*?<\/(?:\w+:)?info>/) ?? [])[0];
+  // Linear scan: a lazy regex over untrusted XML goes quadratic when closing tags are missing.
+  const blocks = (s, t) => {
+    const out = [];
+    const re = new RegExp(`<(/?)(?:\\w{1,32}:)?${t}>`, 'g');
+    let start = -1;
+    for (let m = re.exec(s); m; m = re.exec(s)) {
+      if (!m[1]) { if (start < 0) start = re.lastIndex; } else if (start >= 0) { out.push(s.slice(start, m.index)); start = -1; }
+    }
+    return out;
+  };
+  const tag = (s, t) => blocks(s, t)[0]?.trim();
+  const infos = blocks(String(xml ?? ''), 'info');
+  const info = infos.find((i) => /<(?:\w{1,32}:)?language>de/i.test(i)) ?? infos[0];
   if (!info) return [];
   const poly = tag(info, 'polygon');
   const circ = tag(info, 'circle');
@@ -341,6 +351,15 @@ export async function fetchAllowed(url, { fetchImpl = globalThis.fetch, timeoutM
   return readJsonBounded(res, maxBytes);
 }
 
+/** Normalize record by record, so one malformed record cannot drop a whole source. */
+function normalizeEach(source, doc) {
+  const key = source === 'eonet' ? 'events' : 'features';
+  const list = Array.isArray(doc?.[key]) ? doc[key] : [];
+  return list.flatMap((item) => {
+    try { return NORMALIZERS[source]({ [key]: [item] }); } catch { return []; }
+  });
+}
+
 /** Fetch selected live sources; failures are collected, never thrown. */
 export async function fetchLive(sources = Object.keys(LIVE_URLS), opts = {}) {
   const events = [];
@@ -348,7 +367,7 @@ export async function fetchLive(sources = Object.keys(LIVE_URLS), opts = {}) {
   await Promise.all(sources.map(async (s) => {
     try {
       if (!LIVE_URLS[s] || !NORMALIZERS[s]) throw new Error(`Unknown live source: ${s}`);
-      for (const e of NORMALIZERS[s](await fetchAllowed(LIVE_URLS[s], opts))) events.push(sanitizeEvent(e));
+      for (const e of normalizeEach(s, await fetchAllowed(LIVE_URLS[s], opts))) events.push(sanitizeEvent(e));
     } catch (e) {
       errors.push({ source: s, error: e.message });
     }
