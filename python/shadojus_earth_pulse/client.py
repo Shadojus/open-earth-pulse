@@ -3,6 +3,7 @@ import datetime
 import json
 import math
 import pathlib
+import re
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlencode, quote, urlparse
 import urllib.request
@@ -35,6 +36,51 @@ _SOURCES = [
 
 class PulseError(Exception):
     pass
+
+
+_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+_UNSAFE_CHARS = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+")
+
+
+def _is_allowed_api_url(url: str) -> bool:
+    u = urlparse(url)
+    return u.scheme == "https" or (u.scheme == "http" and u.hostname in _LOCAL_HOSTS)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so a response can never point the client at another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _fetch_json(url: str, timeout: float) -> Any:
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
+    with _opener.open(req, timeout=timeout) as r:
+        raw = r.read(_MAX_RESPONSE_BYTES + 1)
+    if len(raw) > _MAX_RESPONSE_BYTES:
+        raise ValueError("response larger than %d bytes" % _MAX_RESPONSE_BYTES)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _clean_text(value: Any, limit: int = 500) -> str:
+    """Upstream text is untrusted: drop control and bidi characters and cap the length."""
+    return _UNSAFE_CHARS.sub(" ", "" if value is None else str(value)).strip()[:limit]
+
+
+def _sanitize_event(e: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(e)
+    out["eventId"] = _clean_text(e.get("eventId"), 300)
+    out["title"] = _clean_text(e.get("title"))
+    out["region"] = _clean_text(e.get("region"), 1000)
+    for key in ("occurredAt", "updatedAt"):
+        out[key] = _clean_text(e[key], 40) if e.get(key) is not None else None
+    url = _clean_text(e.get("officialUrl"), 2000)
+    out["officialUrl"] = url if url.lower().startswith("https://") else ""
+    return out
 
 
 def energy_joules(m: float) -> float:
@@ -192,11 +238,8 @@ def fetch_live_events(timeout: float = 15.0) -> Dict[str, Any]:
         ("usgs", USGS_LIVE_URL, _normalize_usgs),
         ("eonet", EONET_LIVE_URL, _normalize_eonet),
     ):
-        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                doc = json.loads(r.read().decode("utf-8"))
-                events.extend(norm(doc))
+            events.extend(_sanitize_event(e) for e in norm(_fetch_json(url, timeout)))
         except Exception as ex:
             errors.append({"source": name, "error": str(ex)})
     dedup = {}
@@ -228,12 +271,7 @@ class PulseClient:
                  api_url: Optional[str] = None, live: bool = False):
         target = api_url if api_url is not None else base_url
         if target is not None:
-            u = urlparse(target)
-            if u.scheme == "https":
-                pass
-            elif u.scheme == "http" and u.hostname in _LOCAL_HOSTS:
-                pass
-            else:
+            if not _is_allowed_api_url(target):
                 raise ValueError("base_url must be HTTPS or http://localhost")
             self.base_url: Optional[str] = target.rstrip("/")
         else:
@@ -249,11 +287,9 @@ class PulseClient:
             q = {k: v for k, v in params.items() if v is not None}
             if q:
                 url += "?" + urlencode(q)
-        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": _USER_AGENT})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                return json.loads(r.read().decode("utf-8"))
-        except urllib.error.URLError as ex:
+            return _fetch_json(url, self.timeout)
+        except (urllib.error.URLError, ValueError) as ex:
             raise PulseError(str(ex)) from ex
 
     def _pool(self, live: Optional[bool] = None) -> Dict[str, Any]:
