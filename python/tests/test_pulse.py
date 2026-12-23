@@ -1,7 +1,9 @@
+import http.server
 import io
 import json
 import os
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -16,7 +18,7 @@ from shadojus_earth_pulse import (  # noqa: E402
     near,
     seismic_summary,
 )
-from shadojus_earth_pulse import cli  # noqa: E402
+from shadojus_earth_pulse import cli, client  # noqa: E402
 
 
 class FakeResp(io.BytesIO):
@@ -32,6 +34,44 @@ def fake(data):
 
 
 class T(unittest.TestCase):
+    def test_live_text_and_links_are_sanitized(self):
+        usgs = {"features": [{"id": "x", "geometry": {"coordinates": [1, 2, 3]}, "properties": {
+            "mag": 5, "title": "M 5 \x1b[31mred\u202e", "place": "p", "time": 0, "url": "javascript:alert(1)"}}]}
+        with mock.patch("shadojus_earth_pulse.client._opener.open", side_effect=lambda r, **k: fake(
+                usgs if "usgs" in r.full_url else {"events": []})):
+            ev = client.fetch_live_events()["events"][0]
+        self.assertEqual(ev["title"], "M 5  [31mred")
+        self.assertEqual(ev["officialUrl"], "")
+
+    def test_oversized_response_is_rejected(self):
+        with mock.patch("shadojus_earth_pulse.client._MAX_RESPONSE_BYTES", 10), \
+                mock.patch("shadojus_earth_pulse.client._opener.open", return_value=fake({"events": ["x" * 50]})):
+            with self.assertRaises(PulseError):
+                PulseClient(api_url="http://localhost:1").events()
+
+    def test_redirects_are_refused(self):
+        hits = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with self.assertRaises(PulseError):
+                PulseClient(api_url="http://127.0.0.1:%d" % srv.server_port).sources()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(hits, ["/v1/sources"])
+
     def test_energy(self):
         self.assertAlmostEqual(energy_joules(0), 10 ** 4.8)
 
@@ -95,14 +135,14 @@ class T(unittest.TestCase):
                 return fake(usgs_payload)
             return fake(eonet_payload)
 
-        with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+        with mock.patch("shadojus_earth_pulse.client._opener.open", side_effect=fake_open):
             res = PulseClient(live=True).events()
         self.assertTrue(res["isLive"])
         self.assertFalse(res["fallback"])
         self.assertEqual(res["count"], 2)
 
     def test_api_url_rest_mode(self):
-        with mock.patch("urllib.request.urlopen", return_value=fake({"count": 0, "events": []})) as u:
+        with mock.patch("shadojus_earth_pulse.client._opener.open", return_value=fake({"count": 0, "events": []})) as u:
             PulseClient(api_url="http://localhost:8787").events(kind="earthquake", min_magnitude=5, limit=3)
         url = u.call_args[0][0].full_url
         self.assertTrue(url.startswith("http://localhost:8787/v1/events?"))
@@ -111,7 +151,7 @@ class T(unittest.TestCase):
 
     def test_other_rest_endpoints(self):
         c = PulseClient("http://localhost:8787")
-        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: fake({"ok": 1})) as u:
+        with mock.patch("shadojus_earth_pulse.client._opener.open", side_effect=lambda *a, **k: fake({"ok": 1})) as u:
             c.event("usgs:x")
             c.sources()
             c.summary()

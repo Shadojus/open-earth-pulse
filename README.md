@@ -7,9 +7,10 @@ Zero-dependency unified real-time hazard feed: **USGS** earthquakes, **EMSC** Se
 Requires Node >= 22.5. No runtime dependencies.
 
 ```sh
-npx @shadojus/open-earth-pulse events --kind earthquake --min-mag 6
-npx @shadojus/open-earth-pulse summary
-npx @shadojus/open-earth-pulse serve --port 8787      # add --live for real feeds
+git clone https://github.com/Shadojus/open-earth-pulse.git && cd open-earth-pulse
+node src/cli.mjs events --kind earthquake --min-mag 6
+node src/cli.mjs summary
+node src/cli.mjs serve --port 8787      # add --live for real feeds
 curl localhost:8787/v1/events?kind=volcano
 ```
 
@@ -18,7 +19,7 @@ Offline by default (bundled `data/seed.json`, ~80 records); pass `--live` / `liv
 ## Library
 
 ```js
-import { seedEvents, queryEvents, seismicSummary, fetchLive, energyJoules } from '@shadojus/open-earth-pulse';
+import { seedEvents, queryEvents, seismicSummary, fetchLive, energyJoules } from './src/index.mjs';
 seismicSummary(queryEvents(seedEvents(), { kind: 'earthquake', minMag: 5 }));
 ```
 
@@ -31,7 +32,7 @@ seismicSummary(queryEvents(seedEvents(), { kind: 'earthquake', minMag: 5 }));
 ## MCP
 
 ```json
-{ "mcpServers": { "earth-pulse": { "command": "npx", "args": ["-y", "@shadojus/open-earth-pulse", "--mcp"] } } }
+{ "mcpServers": { "earth-pulse": { "command": "node", "args": ["/path/to/open-earth-pulse/src/cli.mjs", "--mcp"] } } }
 ```
 
 Tools: `list_events`, `get_event`, `seismic_summary`, `magnitude_energy`. JSON-RPC 2.0 over stdio, protocol `2024-11-05`.
@@ -42,7 +43,9 @@ Tools: `list_events`, `get_event`, `seismic_summary`, `magnitude_energy`. JSON-R
 
 ## Security
 
-Outbound fetches are HTTPS-only to an allowlist (`earthquake.usgs.gov`, `www.seismicportal.eu`, `eonet.gsfc.nasa.gov`, `api.weather.gov`, `opendata.dwd.de`, `maps.dwd.de`, `www.gdacs.org`); no redirects, no credentials.
+Outbound fetches are HTTPS-only to an allowlist (`earthquake.usgs.gov`, `www.seismicportal.eu`, `eonet.gsfc.nasa.gov`, `api.weather.gov`, `opendata.dwd.de`, `maps.dwd.de`, `www.gdacs.org`); no redirects, no credentials, 15 s timeout and a 32 MB response limit. Text and links from live feeds are treated as untrusted: control characters are removed and only `https` links are passed on.
+
+The MCP server speaks stdio only. It opens no port and its tools take no file paths, URLs or commands. The REST server listens on `127.0.0.1` by default, has no write endpoints and no authentication; behind a reverse proxy all clients share one rate-limit bucket, so limit requests at the proxy as well.
 
 ## Data & licenses
 

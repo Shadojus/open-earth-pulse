@@ -62,10 +62,10 @@ var a=fetchJ("https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.
 var b=fetchJ("https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=50").then(function(j){merge(fromEonet(j));ok=true}).catch(function(){});
 Promise.all([a,b]).then(function(){if(ok){var e=$("badge");e.textContent="LIVE";e.className="badge live";render()}})}
 var SN=[
-["npx","npx @shadojus/open-earth-pulse"],
+["CLI","git clone https://github.com/Shadojus/open-earth-pulse.git\ncd open-earth-pulse\nnode src/cli.mjs events"],
 ["curl","curl localhost:8787/v1/events"],
-["MCP config","{\n  \"mcpServers\": {\n    \"earth-pulse\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@shadojus/open-earth-pulse\", \"--mcp\"]\n    }\n  }\n}"],
-["Python","pip install shadojus-earth-pulse"]];
+["MCP config","{\n  \"mcpServers\": {\n    \"earth-pulse\": {\n      \"command\": \"node\",\n      \"args\": [\"/path/to/open-earth-pulse/src/cli.mjs\", \"--mcp\"]\n    }\n  }\n}"],
+["Python","pip install ./python"]];
 function buildSnips(){var s=$("snips");SN.forEach(function(x){var d=h("div","snip"),b=h("button","","copy");b.type="button";
 var hd=h("h3","",x[0]);hd.appendChild(b);var p=h("pre");p.appendChild(h("code","",x[1]));
 b.addEventListener("click",function(){var done=function(){b.textContent="copied";setTimeout(function(){b.textContent="copy"},1200)};

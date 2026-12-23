@@ -58,9 +58,25 @@ export const TOOLS = Object.freeze([
   },
 ]);
 
+// Agents often call several tools in a row: reuse one live fetch for 60 s and share concurrent ones.
+const LIVE_CACHE_MS = 60_000;
+const liveCache = new WeakMap(); // fetchLiveImpl -> { at, result }
+
+function cachedLive(fetchLiveImpl) {
+  const hit = liveCache.get(fetchLiveImpl);
+  if (hit && Date.now() - hit.at < LIVE_CACHE_MS) return hit.result;
+  const result = fetchLiveImpl();
+  liveCache.set(fetchLiveImpl, { at: Date.now(), result });
+  Promise.resolve(result).then(
+    (r) => { if (!r.events.length) liveCache.delete(fetchLiveImpl); },
+    () => liveCache.delete(fetchLiveImpl),
+  );
+  return result;
+}
+
 async function resolvePool(live, fetchLiveImpl = fetchLive) {
   if (!live) return { pool: seedEvents(), meta: null };
-  const res = await fetchLiveImpl();
+  const res = await cachedLive(fetchLiveImpl);
   const fallback = res.events.length === 0;
   return {
     pool: fallback ? seedEvents() : res.events,

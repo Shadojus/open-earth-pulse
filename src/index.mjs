@@ -102,16 +102,45 @@ const r3 = (n) => Math.round(n * 1000) / 1000;
 export function geojsonCentroid(geometry) {
   if (!geometry || !geometry.coordinates) return [null, null];
   const pts = [];
-  const collect = (arr) => {
-    if (!Array.isArray(arr)) return;
+  const collect = (arr, depth) => {
+    if (!Array.isArray(arr) || depth > 8) return;   // MultiPolygon needs 4 levels
     if (typeof arr[0] === 'number' && typeof arr[1] === 'number') { pts.push(arr); return; }
-    for (const x of arr) collect(x);
+    for (const x of arr) collect(x, depth + 1);
   };
-  collect(geometry.coordinates);
+  collect(geometry.coordinates, 0);
   if (!pts.length) return [null, null];
   const lng = pts.reduce((s, p) => s + p[0], 0) / pts.length;
   const lat = pts.reduce((s, p) => s + p[1], 0) / pts.length;
   return Number.isFinite(lat) && Number.isFinite(lng) ? [r3(lat), r3(lng)] : [null, null];
+}
+
+/** Upstream text is untrusted: drop control and bidi characters (terminal escapes, spoofed text) and cap the length. */
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g;
+const cleanText = (v, max = 500) => String(v ?? '').replace(UNSAFE_CHARS, ' ').trim().slice(0, max);
+
+/** Only absolute https links without credentials may leave the library as officialUrl. */
+export function safeOfficialUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.href : '';
+  } catch { return ''; }
+}
+
+const finiteOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Enforce field types on an event built from live upstream data. */
+export function sanitizeEvent(e) {
+  return {
+    ...e,
+    eventId: cleanText(e.eventId, 300),
+    title: cleanText(e.title),
+    region: cleanText(e.region, 1000),
+    magnitude: finiteOrNull(e.magnitude),
+    depthKm: finiteOrNull(e.depthKm),
+    lat: finiteOrNull(e.lat),
+    lng: finiteOrNull(e.lng),
+    officialUrl: safeOfficialUrl(e.officialUrl),
+  };
 }
 
 // ---------- normalizers ----------
@@ -215,9 +244,19 @@ export function normalizeDwdWfs(fc) {
 
 /** Minimal CAP 1.2 XML (DWD) parser: one <alert> -> events (centroid of first polygon or circle). */
 export function normalizeDwdCap(xml) {
-  const tag = (s, t) => (s.match(new RegExp(`<(?:\\w+:)?${t}>([\\s\\S]*?)</(?:\\w+:)?${t}>`)) ?? [])[1]?.trim();
-  const info = (xml.match(/<(?:\w+:)?info>[\s\S]*?<\/(?:\w+:)?info>/g) ?? []).find((i) => /<(?:\w+:)?language>de/i.test(i)) ??
-    (xml.match(/<(?:\w+:)?info>[\s\S]*?<\/(?:\w+:)?info>/) ?? [])[0];
+  // Linear scan: a lazy regex over untrusted XML goes quadratic when closing tags are missing.
+  const blocks = (s, t) => {
+    const out = [];
+    const re = new RegExp(`<(/?)(?:\\w{1,32}:)?${t}>`, 'g');
+    let start = -1;
+    for (let m = re.exec(s); m; m = re.exec(s)) {
+      if (!m[1]) { if (start < 0) start = re.lastIndex; } else if (start >= 0) { out.push(s.slice(start, m.index)); start = -1; }
+    }
+    return out;
+  };
+  const tag = (s, t) => blocks(s, t)[0]?.trim();
+  const infos = blocks(String(xml ?? ''), 'info');
+  const info = infos.find((i) => /<(?:\w{1,32}:)?language>de/i.test(i)) ?? infos[0];
   if (!info) return [];
   const poly = tag(info, 'polygon');
   const circ = tag(info, 'circle');
@@ -281,14 +320,44 @@ export const LIVE_URLS = {
   gdacs: 'https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH',
 };
 
-export async function fetchAllowed(url, { fetchImpl = globalThis.fetch, timeoutMs = 15000 } = {}) {
+export const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+
+/** Read a response body as JSON, aborting once maxBytes is exceeded. */
+async function readJsonBounded(res, maxBytes) {
+  if (!res.body?.getReader) return res.json();
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Response larger than ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks, total).toString('utf8'));
+}
+
+export async function fetchAllowed(url, { fetchImpl = globalThis.fetch, timeoutMs = 15000, maxBytes = MAX_RESPONSE_BYTES } = {}) {
   if (!isAllowedUrl(url)) throw new Error(`Blocked URL (not HTTPS allowlisted host): ${url}`);
   const res = await fetchImpl(url, {
     headers: { accept: 'application/json', 'user-agent': 'open-earth-pulse/1.0 (+https://github.com/shadojus/open-earth-pulse)' },
     signal: AbortSignal.timeout(timeoutMs), redirect: 'error',
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-  return res.json();
+  return readJsonBounded(res, maxBytes);
+}
+
+/** Normalize record by record, so one malformed record cannot drop a whole source. */
+function normalizeEach(source, doc) {
+  const key = source === 'eonet' ? 'events' : 'features';
+  const list = Array.isArray(doc?.[key]) ? doc[key] : [];
+  return list.flatMap((item) => {
+    try { return NORMALIZERS[source]({ [key]: [item] }); } catch { return []; }
+  });
 }
 
 /** Fetch selected live sources; failures are collected, never thrown. */
@@ -298,7 +367,7 @@ export async function fetchLive(sources = Object.keys(LIVE_URLS), opts = {}) {
   await Promise.all(sources.map(async (s) => {
     try {
       if (!LIVE_URLS[s] || !NORMALIZERS[s]) throw new Error(`Unknown live source: ${s}`);
-      events.push(...NORMALIZERS[s](await fetchAllowed(LIVE_URLS[s], opts)));
+      for (const e of normalizeEach(s, await fetchAllowed(LIVE_URLS[s], opts))) events.push(sanitizeEvent(e));
     } catch (e) {
       errors.push({ source: s, error: e.message });
     }

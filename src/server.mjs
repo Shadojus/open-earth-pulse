@@ -5,8 +5,8 @@ import { SOURCES, KINDS, SEVERITIES, seedEvents, queryEvents, getEvent, seismicS
 
 /** Rate limiter keyed by IPv4 address or IPv6 /64 prefix. */
 export class RateLimiter {
-  constructor({ limit = 120, windowMs = 60_000, now = () => Date.now() } = {}) {
-    this.limit = limit; this.windowMs = windowMs; this.now = now; this.hits = new Map();
+  constructor({ limit = 120, windowMs = 60_000, maxKeys = 10_000, now = () => Date.now() } = {}) {
+    this.limit = limit; this.windowMs = windowMs; this.maxKeys = maxKeys; this.now = now; this.hits = new Map();
   }
   static key(ip = '') {
     ip = ip.replace(/^::ffff:/i, '');
@@ -22,9 +22,14 @@ export class RateLimiter {
     const k = RateLimiter.key(ip);
     const t = this.now();
     let e = this.hits.get(k);
-    if (!e || t >= e.reset) { e = { count: 0, reset: t + this.windowMs }; this.hits.set(k, e); }
+    if (!e || t >= e.reset) {
+      // Re-insert so the map stays ordered by reset time; evicting the oldest is then O(1).
+      this.hits.delete(k);
+      while (this.hits.size >= this.maxKeys) this.hits.delete(this.hits.keys().next().value);
+      e = { count: 0, reset: t + this.windowMs };
+      this.hits.set(k, e);
+    }
     e.count++;
-    if (this.hits.size > 10_000) for (const [kk, v] of this.hits) if (t >= v.reset) this.hits.delete(kk);
     return { allowed: e.count <= this.limit, remaining: Math.max(0, this.limit - e.count), retryAfterSec: Math.ceil((e.reset - t) / 1000) };
   }
 }
@@ -99,6 +104,9 @@ export function openApiSpec(serverUrl = 'http://localhost:8787') {
   };
 }
 
+/** The Host header is client-controlled; only echo a plain host[:port]. */
+const safeHost = (h) => (/^(?:[a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/i.test(h ?? '') ? h : 'localhost:8787');
+
 const wantsLive = (sp, defaultLive) => {
   const v = sp.get('live');
   if (v == null) return defaultLive;
@@ -115,20 +123,25 @@ export function createApp({
   now = () => Date.now(),
 } = {}) {
   let liveCache = null;
+  let livePending = null;
 
   async function resolveData(live) {
     if (live) {
       const t = now();
       if (!liveCache || t - liveCache.fetchedAt >= liveCacheMs) {
-        const res = await fetchLiveImpl();
-        const fallback = res.events.length === 0;
-        liveCache = {
-          fetchedAt: t,
-          events: fallback ? events : res.events,
-          isLive: !fallback,
-          fallback,
-          errors: res.errors,
-        };
+        // Concurrent requests share one upstream refresh.
+        livePending ??= (async () => {
+          const res = await fetchLiveImpl();
+          const fallback = res.events.length === 0;
+          liveCache = {
+            fetchedAt: t,
+            events: fallback ? events : res.events,
+            isLive: !fallback,
+            fallback,
+            errors: res.errors,
+          };
+        })().finally(() => { livePending = null; });
+        await livePending;
       }
       return liveCache;
     }
@@ -136,7 +149,7 @@ export function createApp({
     return { events: list, isLive: false, fallback: false, errors: [] };
   }
 
-  return createServer(async (req, res) => {
+  const app = createServer(async (req, res) => {
     const send = (status, body, extra = {}) => {
       const text = JSON.stringify(body);
       const etag = '"' + createHash('sha256').update(text).digest('hex').slice(0, 32) + '"';
@@ -162,7 +175,7 @@ export function createApp({
 
       // Static/metadata endpoints MUST NEVER trigger upstream live fetches.
       if (p === '/health') return send(200, { status: 'ok', events: events.length, liveCached: Boolean(liveCache) });
-      if (p === '/openapi.json') return send(200, openApiSpec(`http://${req.headers.host ?? 'localhost:8787'}`));
+      if (p === '/openapi.json') return send(200, openApiSpec(`http://${safeHost(req.headers.host)}`), { 'cache-control': 'no-store' });
       if (p === '/v1/sources') return send(200, SOURCES);
 
       const live = wantsLive(url.searchParams, defaultLive);
@@ -176,7 +189,7 @@ export function createApp({
       if (p === '/v1/events/near') {
         const lat = Number(url.searchParams.get('lat'));
         const lng = Number(url.searchParams.get('lng'));
-        if (url.searchParams.get('lat') == null || url.searchParams.get('lng') == null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+        if (!url.searchParams.get('lat')?.trim() || !url.searchParams.get('lng')?.trim() || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
           return send(400, { error: 'invalid_coordinates' });
         }
         const ctx = await resolveData(live);
@@ -191,8 +204,10 @@ export function createApp({
       }
       const m = p.match(/^\/v1\/events\/(.+)$/);
       if (m) {
+        let id;
+        try { id = decodeURIComponent(m[1]); } catch { return send(400, { error: 'invalid_id' }); }
         const ctx = await resolveData(live);
-        const ev = getEvent(decodeURIComponent(m[1]), ctx.events);
+        const ev = getEvent(id, ctx.events);
         return ev ? send(200, live ? { ...ev, ...liveMeta(ctx) } : ev) : send(404, { error: 'not_found', ...liveMeta(ctx) });
       }
       return send(404, { error: 'not_found' });
@@ -200,9 +215,16 @@ export function createApp({
       return send(500, { error: 'internal_error' });
     }
   });
+  app.headersTimeout = 10_000;
+  app.requestTimeout = 15_000;
+  app.maxConnections = 512;
+  return app;
 }
 
 export function serve({ port = 8787, host = '127.0.0.1', ...opts } = {}) {
   const app = createApp(opts);
-  return new Promise((resolve) => app.listen(port, host, () => resolve(app)));
+  return new Promise((resolve, reject) => {
+    app.once('error', reject);
+    app.listen(port, host, () => { app.off('error', reject); resolve(app); });
+  });
 }
