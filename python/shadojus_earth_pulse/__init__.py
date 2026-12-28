@@ -19,4 +19,4 @@ __all__ = [
     "near",
     "seismic_summary",
 ]
-__version__ = "0.1.0"
+__version__ = "1.0.0"
