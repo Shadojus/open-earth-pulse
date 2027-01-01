@@ -122,5 +122,20 @@
       "corsEnabled": true,
       "liveFetcher": true
     }
+  ],
+  "bundledDatasets": [
+    {
+      "id": "volcanoes-world",
+      "file": "data/volcanoes-world.json.gz",
+      "name": "World volcano catalogue (1,600 entries)",
+      "organization": "Smithsonian Institution, Global Volcanism Program (GVP), via Wikidata",
+      "builtAt": "2026-11-29",
+      "license": "CC0 1.0 (Wikidata structured data)",
+      "spdx": "CC0-1.0",
+      "licenseUrl": "https://www.wikidata.org/wiki/Wikidata:Licensing",
+      "attribution": "Global Volcanism Program, Smithsonian Institution (https://volcano.si.edu/), via Wikidata",
+      "documentationUrl": "https://www.wikidata.org/wiki/Property:P1886",
+      "notes": "Elevations are in metres. Values that Wikidata records in feet were converted on 2027-01-01."
+    }
   ]
 }
