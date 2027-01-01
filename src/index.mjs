@@ -416,16 +416,43 @@ export function queryEvents(events = seedEvents(), q = {}) {
   if (q.source) r = r.filter((e) => e.source === q.source);
   const minMag = q.minMag ?? q.minMagnitude;
   if (minMag != null && minMag !== '') r = r.filter((e) => typeof e.magnitude === 'number' && e.magnitude >= Number(minMag));
-  const hasValue = (v) => v != null && String(v).trim() !== '';
-  const radiusKm = q.radiusKm ?? q.radius;
-  if (hasValue(q.lat) && hasValue(q.lng) && hasValue(radiusKm)) {
-    const qLat = Number(q.lat), qLng = Number(q.lng), rad = Number(radiusKm);
-    if (Number.isFinite(qLat) && Number.isFinite(qLng) && Number.isFinite(rad)) {
+  const parseFinite = (v) => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string' && v.trim() !== '') {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+  };
+  const hasLat = q.lat != null;
+  const hasLng = q.lng != null;
+  const hasRadKm = q.radiusKm != null;
+  const hasRad = q.radius != null;
+  if (hasLat || hasLng || hasRadKm || hasRad) {
+    if (hasLat !== hasLng) throw new RangeError('invalid_coordinates');
+    let rad = 500;
+    if (hasRadKm) {
+      rad = parseFinite(q.radiusKm);
+      if (!Number.isFinite(rad) || rad < 0) throw new RangeError('invalid_coordinates');
+    }
+    if (hasRad) {
+      const r2 = parseFinite(q.radius);
+      if (!Number.isFinite(r2) || r2 < 0) throw new RangeError('invalid_coordinates');
+      if (!hasRadKm) rad = r2;
+    }
+    if (hasLat) {
+      const qLat = parseFinite(q.lat);
+      const qLng = parseFinite(q.lng);
+      if (!Number.isFinite(qLat) || !Number.isFinite(qLng) || Math.abs(qLat) > 90 || Math.abs(qLng) > 180) {
+        throw new RangeError('invalid_coordinates');
+      }
       r = r
         .filter((e) => typeof e.lat === 'number' && typeof e.lng === 'number' && Number.isFinite(e.lat) && Number.isFinite(e.lng))
         .map((e) => ({ ...e, distanceKm: Math.round(haversineKm(qLat, qLng, e.lat, e.lng) * 10) / 10 }))
         .filter((e) => e.distanceKm <= rad)
         .sort((a, b) => a.distanceKm - b.distanceKm);
+    } else {
+      r = [...r].sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''));
     }
   } else {
     r = [...r].sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''));

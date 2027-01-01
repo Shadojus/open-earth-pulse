@@ -211,6 +211,53 @@ class T(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertIn("events", data)
 
+    def test_invalid_coordinates_raise_consistent_errors(self):
+        sample = [
+            {"eventId": "eq:0", "kind": "earthquake", "lat": 0.0, "lng": 0.0, "occurredAt": "2026-01-01T00:00:00Z"},
+            {"eventId": "eq:1", "kind": "earthquake", "lat": 35.68, "lng": 139.69, "occurredAt": "2026-01-02T00:00:00Z"},
+        ]
+        # near() rejects non-numeric, empty, bool, NaN, out-of-range, negative radius
+        for bad_args in (
+            ("abc", 10, 100),
+            (35.68, "xyz", 100),
+            (35.68, 139.69, "abc"),
+            ("", "", 100),
+            (float("nan"), 139.69, 100),
+            (95, 10, 100),
+            (35.68, 185, 100),
+            (35.68, 139.69, -5),
+            (True, 10, 100),
+        ):
+            with self.assertRaises(ValueError, msg=f"near{bad_args}"):
+                near(sample, *bad_args)
+
+        # PulseClient.events() rejects invalid/incomplete coordinates and invalid radius_km
+        c = PulseClient()
+        for kwargs in (
+            {"lat": "abc", "lng": 10, "radius_km": 100},
+            {"lat": "abc"},
+            {"lat": 35.68},
+            {"lng": 139.69},
+            {"lat": "", "lng": "", "radius_km": 100},
+            {"lat": 95, "lng": 10, "radius_km": 100},
+            {"lat": 35.68, "lng": 139.69, "radius_km": "abc"},
+            {"lat": 35.68, "lng": 139.69, "radius_km": -5},
+            {"radius_km": "abc"},
+        ):
+            with self.assertRaises(ValueError, msg=f"events({kwargs})"):
+                c.events(**kwargs)
+
+        # CLI returns non-zero on out-of-range or negative radius
+        for argv in (
+            ["near", "95,10"],
+            ["near", "35.68,139.69", "--radius", "-5"],
+            ["near", "abc,10"],
+        ):
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = cli.main(argv)
+            self.assertNotEqual(rc, 0, argv)
+
 
 if __name__ == "__main__":
     unittest.main()

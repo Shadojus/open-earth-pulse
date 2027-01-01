@@ -87,6 +87,7 @@ async function resolvePool(live, fetchLiveImpl = fetchLive) {
 async function callTool(name, a = {}, { fetchLiveImpl = fetchLive } = {}) {
   switch (name) {
     case 'list_events': {
+      queryEvents([], a);
       const { pool, meta } = await resolvePool(Boolean(a.live), fetchLiveImpl);
       const list = queryEvents(pool, a);
       return { data: { count: list.length, events: list, ...(meta ?? { isLive: false }) }, isError: false };
@@ -98,6 +99,7 @@ async function callTool(name, a = {}, { fetchLiveImpl = fetchLive } = {}) {
       return { data: meta ? { ...ev, ...meta } : ev, isError: false };
     }
     case 'seismic_summary': {
+      queryEvents([], { ...a, limit: 500 });
       const { pool, meta } = await resolvePool(Boolean(a.live), fetchLiveImpl);
       const summary = seismicSummary(queryEvents(pool, { ...a, limit: 500 }));
       return { data: { ...summary, ...(meta ?? { isLive: false }) }, isError: false };

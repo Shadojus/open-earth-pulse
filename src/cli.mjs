@@ -46,15 +46,21 @@ export function parseArgs(argv) {
 }
 
 function parseCoords(tokens) {
-  if (!tokens.length) return [NaN, NaN];
-  const first = String(tokens[0]);
+  if (!tokens.length || (typeof tokens[0] !== 'string' && typeof tokens[0] !== 'number')) return [NaN, NaN];
+  const first = String(tokens[0]).trim();
+  if (!first) return [NaN, NaN];
   if (first.includes(',')) {
-    const [a, b] = first.split(',');
-    const lat = Number(a.trim());
-    const lng = Number((b && b.trim()) ? b.trim() : tokens[1]);
-    return [lat, lng];
+    const parts = first.split(',');
+    if (parts.length !== 2) return [NaN, NaN];
+    const a = parts[0].trim();
+    const b = parts[1].trim() || (tokens[1] != null ? String(tokens[1]).trim() : '');
+    if (!a || !b) return [NaN, NaN];
+    return [Number(a), Number(b)];
   }
-  return [Number(tokens[0]), Number(tokens[1])];
+  if (tokens.length < 2) return [NaN, NaN];
+  const second = String(tokens[1] ?? '').trim();
+  if (!second) return [NaN, NaN];
+  return [Number(first), Number(second)];
 }
 
 export async function main(argv = process.argv.slice(2), out = (s) => process.stdout.write(s + '\n')) {
@@ -71,7 +77,7 @@ export async function main(argv = process.argv.slice(2), out = (s) => process.st
     case 'events':
     case 'feed': {
       const q = { kind: flags.kind, minMag, limit: flags.limit ?? 20, radiusKm: flags.radius ?? flags['radius-km'] };
-      if (flags.near) {
+      if ('near' in flags) {
         const [lat, lng] = parseCoords([flags.near]);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
           process.stderr.write('usage: --near <lat>,<lng> or --near <lat> <lng>\n');
@@ -81,7 +87,14 @@ export async function main(argv = process.argv.slice(2), out = (s) => process.st
         q.lng = lng;
       }
       if (q.lat != null && q.radiusKm == null) q.radiusKm = 500;
-      const list = queryEvents(await pool(), q);
+      let list;
+      try {
+        queryEvents([], q);
+        list = queryEvents(await pool(), q);
+      } catch (e) {
+        if (e instanceof RangeError) { process.stderr.write(`error: ${e.message}\n`); return 2; }
+        throw e;
+      }
       print(list, fmtList);
       return 0;
     }
@@ -98,7 +111,14 @@ export async function main(argv = process.argv.slice(2), out = (s) => process.st
         minMag,
         limit: flags.limit ?? 20,
       };
-      const list = queryEvents(await pool(), q);
+      let list;
+      try {
+        queryEvents([], q);
+        list = queryEvents(await pool(), q);
+      } catch (e) {
+        if (e instanceof RangeError) { process.stderr.write(`error: ${e.message}\n`); return 2; }
+        throw e;
+      }
       print(list, fmtList);
       return 0;
     }

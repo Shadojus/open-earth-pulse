@@ -182,42 +182,27 @@ export function createApp({
       const liveMeta = (ctx) => (live ? { isLive: ctx.isLive, fallback: ctx.fallback, errors: ctx.errors } : {});
 
       if (p === '/v1/summary') {
+        const params = Object.fromEntries(url.searchParams);
+        queryEvents([], params);
         const ctx = await resolveData(live);
-        const s = seismicSummary(queryEvents(ctx.events, { ...Object.fromEntries(url.searchParams), limit: 500 }));
+        const s = seismicSummary(queryEvents(ctx.events, { ...params, limit: 500 }));
         return send(200, { ...s, ...liveMeta(ctx) });
       }
       if (p === '/v1/events/near') {
-        const lat = Number(url.searchParams.get('lat'));
-        const lng = Number(url.searchParams.get('lng'));
-        if (!url.searchParams.get('lat')?.trim() || !url.searchParams.get('lng')?.trim() || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-          return send(400, { error: 'invalid_coordinates' });
-        }
+        const sp = url.searchParams;
+        const params = Object.fromEntries(sp);
+        if (!sp.has('lat') || !sp.has('lng')) return send(400, { error: 'invalid_coordinates' });
+        const nearQuery = { ...params, radiusKm: params.radiusKm ?? params.radius ?? 500 };
+        queryEvents([], nearQuery);
         const ctx = await resolveData(live);
-        const params = Object.fromEntries(url.searchParams);
-        const list = queryEvents(ctx.events, { ...params, lat, lng, radiusKm: params.radiusKm ?? params.radius ?? 500 });
+        const list = queryEvents(ctx.events, nearQuery);
         return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
       }
       if (p === '/v1/events') {
-        const sp = url.searchParams;
-        if (sp.has('lat') || sp.has('lng') || sp.has('radiusKm') || sp.has('radius')) {
-          const checkCoord = (k, max) => {
-            if (!sp.has(k)) return true;
-            const raw = sp.get(k)?.trim() ?? '';
-            const n = Number(raw);
-            return raw !== '' && Number.isFinite(n) && Math.abs(n) <= max;
-          };
-          const checkRad = (k) => {
-            if (!sp.has(k)) return true;
-            const raw = sp.get(k)?.trim() ?? '';
-            const n = Number(raw);
-            return raw !== '' && Number.isFinite(n) && n >= 0;
-          };
-          if (!checkCoord('lat', 90) || !checkCoord('lng', 180) || !checkRad('radiusKm') || !checkRad('radius')) {
-            return send(400, { error: 'invalid_coordinates' });
-          }
-        }
+        const params = Object.fromEntries(url.searchParams);
+        queryEvents([], params);
         const ctx = await resolveData(live);
-        const list = queryEvents(ctx.events, Object.fromEntries(sp));
+        const list = queryEvents(ctx.events, params);
         return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
       }
       const m = p.match(/^\/v1\/events\/(.+)$/);
@@ -230,6 +215,7 @@ export function createApp({
       }
       return send(404, { error: 'not_found' });
     } catch (e) {
+      if (e instanceof RangeError) return send(400, { error: e.message || 'invalid_coordinates' });
       return send(500, { error: 'internal_error' });
     }
   });
