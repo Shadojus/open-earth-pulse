@@ -178,6 +178,39 @@ class T(unittest.TestCase):
         self.assertEqual(rc2, 0)
         self.assertLessEqual(json.loads(buf2.getvalue())["count"], 2)
 
+    def test_one_malformed_record_does_not_drop_valid_live_events(self):
+        usgs = {
+            "features": [
+                None,
+                {"id": "bad_coords", "geometry": {"coordinates": [None, 35.0]}, "properties": {"mag": 5.0}},
+                {"id": "bad_mag", "geometry": {"coordinates": [140.0, 35.0, "deep"]}, "properties": {"mag": "bad"}},
+                {"id": "ok1", "geometry": {"coordinates": [140.0, 35.0, 10.0]}, "properties": {"mag": 5.2, "place": "Japan", "time": 1700000000000}},
+            ]
+        }
+        eonet = {
+            "events": [
+                None,
+                {"id": "bad_ev", "categories": [None], "geometry": [{"type": "Point", "coordinates": [None, None]}]},
+                {"id": "ok2", "title": "Etna", "categories": [{"id": "volcanoes"}], "geometry": [{"type": "Point", "date": "2026-01-01T00:00:00Z", "coordinates": [15.0, 37.75]}]},
+            ]
+        }
+        with mock.patch("shadojus_earth_pulse.client._opener.open", side_effect=lambda r, **k: fake(
+                usgs if "usgs" in r.full_url else eonet)):
+            res = client.fetch_live_events()
+        self.assertEqual(res["errors"], [])
+        by_id = {e["eventId"]: e for e in res["events"]}
+        self.assertEqual(set(by_id), {"usgs:ok1", "usgs:bad_mag", "eonet:ok2"})
+        self.assertIsNone(by_id["usgs:bad_mag"]["magnitude"])
+        self.assertIsNone(by_id["usgs:bad_mag"]["depthKm"])
+
+    def test_cli_near_southern_hemisphere_comma_coords(self):
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = cli.main(["near", "-33.86,-70.66", "--radius", "500"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertIn("events", data)
+
 
 if __name__ == "__main__":
     unittest.main()

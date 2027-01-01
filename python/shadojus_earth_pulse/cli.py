@@ -1,9 +1,30 @@
 """CLI for shadojus-earth-pulse (offline bundled seed by default, --live direct USGS+EONET, or --api-url REST)."""
 import argparse
 import json
+import re
 import sys
 
 from .client import PulseClient, PulseError
+
+_NEG_COORD_PAIR_RE = re.compile(r"^(-(?:\d+(?:\.\d+)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))$")
+
+
+def _normalize_argv(argv):
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    out = []
+    in_near = False
+    for tok in tokens:
+        if tok == "near":
+            in_near = True
+            out.append(tok)
+            continue
+        if in_near:
+            m = _NEG_COORD_PAIR_RE.match(tok.strip())
+            if m:
+                out.extend((m.group(1), m.group(2)))
+                continue
+        out.append(tok)
+    return out
 
 
 def main(argv=None):
@@ -47,7 +68,7 @@ def main(argv=None):
     s_sum.add_argument("--min-mag", "--min-magnitude", dest="min_magnitude", type=float)
     add_common(s_sum)
 
-    a = p.parse_args(argv)
+    a = p.parse_args(_normalize_argv(argv))
     try:
         c = PulseClient(api_url=getattr(a, "api_url", None), live=bool(getattr(a, "live", False)))
         if a.cmd in ("events", "feed"):

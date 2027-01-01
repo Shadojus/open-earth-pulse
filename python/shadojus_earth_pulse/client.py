@@ -152,24 +152,45 @@ def _severity_from_mag(m: Optional[float]) -> str:
     return "minor"
 
 
+def _finite_number(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
+
+
 def _iso_ms(ms: Any) -> Optional[str]:
     if ms is None:
         return None
     if isinstance(ms, str):
         return ms
-    dt = datetime.datetime.fromtimestamp(float(ms) / 1000.0, tz=datetime.timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(ms, bool):
+        return None
+    try:
+        dt = datetime.datetime.fromtimestamp(float(ms) / 1000.0, tz=datetime.timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not isinstance(doc, dict):
+        return []
     out = []
     for f in doc.get("features") or []:
-        geom = f.get("geometry") or {}
-        coords = geom.get("coordinates")
-        if not coords or len(coords) < 2:
+        if not isinstance(f, dict):
             continue
-        p = f.get("properties") or {}
-        mag = p.get("mag")
+        geom = f.get("geometry")
+        coords = geom.get("coordinates") if isinstance(geom, dict) else None
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        lng = _finite_number(coords[0])
+        lat = _finite_number(coords[1])
+        if lat is None or lng is None:
+            continue
+        depth = _finite_number(coords[2]) if len(coords) > 2 else None
+        p = f.get("properties") if isinstance(f.get("properties"), dict) else {}
+        mag = _finite_number(p.get("mag"))
         fid = f.get("id", "")
         out.append({
             "eventId": f"usgs:{fid}",
@@ -177,9 +198,9 @@ def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "title": p.get("title") or f"M {mag} - {p.get('place', '')}",
             "severity": _severity_from_mag(mag),
             "magnitude": mag,
-            "depthKm": round(coords[2], 3) if len(coords) > 2 and coords[2] is not None else None,
-            "lat": round(float(coords[1]), 3),
-            "lng": round(float(coords[0]), 3),
+            "depthKm": round(depth, 3) if depth is not None else None,
+            "lat": round(lat, 3),
+            "lng": round(lng, 3),
             "occurredAt": _iso_ms(p.get("time")),
             "updatedAt": _iso_ms(p.get("updated") or p.get("time")),
             "region": p.get("place") or "",
@@ -192,17 +213,28 @@ def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _normalize_eonet(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not isinstance(doc, dict):
+        return []
     out = []
     for e in doc.get("events") or []:
+        if not isinstance(e, dict):
+            continue
         cats = e.get("categories") or []
-        kind = _EONET_KIND.get(cats[0].get("id")) if cats else None
+        first_cat = cats[0] if isinstance(cats, list) and cats and isinstance(cats[0], dict) else None
+        kind = _EONET_KIND.get(first_cat.get("id")) if first_cat else None
         geoms = e.get("geometry") or []
-        if not kind or not geoms:
+        if not kind or not isinstance(geoms, list) or not geoms:
             continue
         g = geoms[-1]
-        if g.get("type") != "Point" or not g.get("coordinates"):
+        if not isinstance(g, dict) or g.get("type") != "Point":
             continue
-        coords = g["coordinates"]
+        coords = g.get("coordinates")
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        lng = _finite_number(coords[0])
+        lat = _finite_number(coords[1])
+        if lat is None or lng is None:
+            continue
         eid = e.get("id", "")
         out.append({
             "eventId": f"eonet:{eid}",
@@ -211,8 +243,8 @@ def _normalize_eonet(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "severity": "moderate",
             "magnitude": None,
             "depthKm": None,
-            "lat": round(float(coords[1]), 3),
-            "lng": round(float(coords[0]), 3),
+            "lat": round(lat, 3),
+            "lng": round(lng, 3),
             "occurredAt": g.get("date"),
             "updatedAt": g.get("date"),
             "region": "",

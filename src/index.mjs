@@ -145,35 +145,44 @@ export function sanitizeEvent(e) {
 
 // ---------- normalizers ----------
 export function normalizeUsgs(fc) {
-  return (fc?.features ?? []).filter((f) => f?.geometry?.coordinates).map((f) => {
-    const p = f.properties ?? {};
+  const out = [];
+  for (const f of fc?.features ?? []) {
+    if (!Array.isArray(f?.geometry?.coordinates)) continue;
     const [lng, lat, depth] = f.geometry.coordinates;
-    const mag = p.mag ?? null;
-    return {
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const p = f.properties ?? {};
+    const mag = typeof p.mag === 'number' && Number.isFinite(p.mag) ? p.mag : null;
+    out.push({
       eventId: `usgs:${f.id}`, kind: 'earthquake', title: p.title ?? `M ${mag} - ${p.place}`,
-      severity: severityFromMagnitude(mag ?? 0), magnitude: mag, depthKm: depth ?? null,
+      severity: severityFromMagnitude(mag ?? 0), magnitude: mag, depthKm: finiteOrNull(depth),
       lat: r3(lat), lng: r3(lng), occurredAt: iso(p.time), updatedAt: iso(p.updated),
       region: p.place ?? '', source: 'usgs-earthquakes', license: 'Public Domain (USGS)',
       officialUrl: p.url ?? `https://earthquake.usgs.gov/earthquakes/eventpage/${f.id}`,
       tsunamiFlag: p.tsunami === 1,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export function normalizeEmsc(fc) {
-  return (fc?.features ?? []).filter((f) => f?.geometry?.coordinates).map((f) => {
-    const p = f.properties ?? {};
+  const out = [];
+  for (const f of fc?.features ?? []) {
+    if (!Array.isArray(f?.geometry?.coordinates)) continue;
     const [lng, lat, z] = f.geometry.coordinates;
-    const mag = p.mag ?? null;
-    return {
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    const p = f.properties ?? {};
+    const mag = typeof p.mag === 'number' && Number.isFinite(p.mag) ? p.mag : null;
+    const depth = finiteOrNull(z);
+    out.push({
       eventId: `emsc:${p.unid ?? f.id}`, kind: 'earthquake', title: `M ${mag} - ${p.flynn_region ?? ''}`.trim(),
-      severity: severityFromMagnitude(mag ?? 0), magnitude: mag, depthKm: z == null ? (p.depth ?? null) : Math.abs(z),
+      severity: severityFromMagnitude(mag ?? 0), magnitude: mag, depthKm: depth == null ? finiteOrNull(p.depth) : Math.abs(depth),
       lat: r3(lat), lng: r3(lng), occurredAt: iso(p.time), updatedAt: iso(p.lastupdate ?? p.time),
       region: p.flynn_region ?? '', source: 'emsc-seismic', license: 'CC BY 4.0 (EMSC-CSEM)',
       officialUrl: `https://www.seismicportal.eu/eventdetails.html?unid=${p.unid ?? f.id}`,
       tsunamiFlag: false,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 const EONET_KIND = {
@@ -185,9 +194,17 @@ export function normalizeEonet(doc) {
     const kind = EONET_KIND[e.categories?.[0]?.id];
     const g = e.geometry?.[e.geometry.length - 1];
     if (!kind || !g) continue;
-    const [lat, lng] = g.type === 'Point' && Array.isArray(g.coordinates)
-      ? [r3(g.coordinates[1]), r3(g.coordinates[0])]
-      : geojsonCentroid(g);
+    let lat, lng;
+    if (g.type === 'Point' && Array.isArray(g.coordinates)) {
+      const [cLng, cLat] = g.coordinates;
+      if (typeof cLat === 'number' && typeof cLng === 'number' && Number.isFinite(cLat) && Number.isFinite(cLng)) {
+        [lat, lng] = [r3(cLat), r3(cLng)];
+      } else {
+        [lat, lng] = [null, null];
+      }
+    } else {
+      [lat, lng] = geojsonCentroid(g);
+    }
     if (lat == null || lng == null) continue;
     out.push({
       eventId: `eonet:${e.id}`, kind, title: e.title, severity: 'moderate', magnitude: null,
@@ -267,7 +284,10 @@ export function normalizeDwdCap(xml) {
     lat = pts.reduce((s, p) => s + p[0], 0) / pts.length;
     lng = pts.reduce((s, p) => s + p[1], 0) / pts.length;
   } else if (circ) {
-    [lat, lng] = circ.split(/[ ,]/).map(Number);
+    const parts = circ.trim().split(/[ ,]+/);
+    if (parts.length < 2) return [];
+    [lat, lng] = [Number(parts[0]), Number(parts[1])];
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
   } else return [];
   const id = tag(xml, 'identifier') ?? 'unknown';
   return [{
@@ -396,14 +416,17 @@ export function queryEvents(events = seedEvents(), q = {}) {
   if (q.source) r = r.filter((e) => e.source === q.source);
   const minMag = q.minMag ?? q.minMagnitude;
   if (minMag != null && minMag !== '') r = r.filter((e) => typeof e.magnitude === 'number' && e.magnitude >= Number(minMag));
+  const hasValue = (v) => v != null && String(v).trim() !== '';
   const radiusKm = q.radiusKm ?? q.radius;
-  if (q.lat != null && q.lng != null && radiusKm != null) {
+  if (hasValue(q.lat) && hasValue(q.lng) && hasValue(radiusKm)) {
     const qLat = Number(q.lat), qLng = Number(q.lng), rad = Number(radiusKm);
-    r = r
-      .filter((e) => typeof e.lat === 'number' && typeof e.lng === 'number' && Number.isFinite(e.lat) && Number.isFinite(e.lng))
-      .map((e) => ({ ...e, distanceKm: Math.round(haversineKm(qLat, qLng, e.lat, e.lng) * 10) / 10 }))
-      .filter((e) => e.distanceKm <= rad)
-      .sort((a, b) => a.distanceKm - b.distanceKm);
+    if (Number.isFinite(qLat) && Number.isFinite(qLng) && Number.isFinite(rad)) {
+      r = r
+        .filter((e) => typeof e.lat === 'number' && typeof e.lng === 'number' && Number.isFinite(e.lat) && Number.isFinite(e.lng))
+        .map((e) => ({ ...e, distanceKm: Math.round(haversineKm(qLat, qLng, e.lat, e.lng) * 10) / 10 }))
+        .filter((e) => e.distanceKm <= rad)
+        .sort((a, b) => a.distanceKm - b.distanceKm);
+    }
   } else {
     r = [...r].sort((a, b) => (b.occurredAt ?? '').localeCompare(a.occurredAt ?? ''));
   }

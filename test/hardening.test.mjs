@@ -118,3 +118,36 @@ test('MCP reuses one live fetch for consecutive and concurrent calls', async () 
   await call();
   assert.equal(calls, 1);
 });
+
+test('empty coordinates on /v1/events and queryEvents are not read as 0,0', async () => {
+  const sample = [
+    { eventId: 'eq:null-island', kind: 'earthquake', title: 'Null Island', severity: 'minor', lat: 0, lng: 0, occurredAt: '2026-01-01T00:00:00Z' },
+    { eventId: 'eq:tokyo', kind: 'earthquake', title: 'Tokyo', severity: 'minor', lat: 35.68, lng: 139.69, occurredAt: '2026-01-02T00:00:00Z' },
+  ];
+  assert.equal(P.queryEvents(sample, { lat: '', lng: '', radiusKm: 100 }).length, 2);
+  const app = createApp({ events: sample });
+  const base = await listen(app);
+  try {
+    assert.equal((await fetch(`${base}/v1/events?lat=&lng=&radiusKm=100`)).status, 400);
+    assert.equal((await fetch(`${base}/v1/events?lat=35.68&lng=139.69&radiusKm=`)).status, 400);
+  } finally { app.close(); }
+});
+
+test('normalizers reject null and non-finite coordinates instead of emitting 0,0 or NaN', () => {
+  assert.deepEqual(P.normalizeUsgs({
+    features: [
+      { id: 'bad1', geometry: { coordinates: [null, null, 10] }, properties: { mag: 5, place: 'x', time: 1700000000000 } },
+      { id: 'bad2', geometry: { coordinates: [] }, properties: { mag: 5, place: 'y', time: 1700000000000 } },
+    ],
+  }), []);
+  assert.deepEqual(P.normalizeEmsc({
+    features: [{ id: 'e1', geometry: { coordinates: [null, null] }, properties: { unid: 'u1', mag: 4 } }],
+  }), []);
+  assert.deepEqual(P.normalizeEonet({
+    events: [
+      { id: 'E1', title: 'Null', categories: [{ id: 'volcanoes' }], geometry: [{ type: 'Point', coordinates: [null, null], date: '2026-01-01T00:00:00Z' }] },
+      { id: 'E2', title: 'Empty', categories: [{ id: 'volcanoes' }], geometry: [{ type: 'Point', coordinates: [], date: '2026-01-01T00:00:00Z' }] },
+    ],
+  }), []);
+  assert.deepEqual(P.normalizeDwdCap('<alert><info><circle>invalid</circle></info></alert>'), []);
+});

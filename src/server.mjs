@@ -198,8 +198,26 @@ export function createApp({
         return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
       }
       if (p === '/v1/events') {
+        const sp = url.searchParams;
+        if (sp.has('lat') || sp.has('lng') || sp.has('radiusKm') || sp.has('radius')) {
+          const checkCoord = (k, max) => {
+            if (!sp.has(k)) return true;
+            const raw = sp.get(k)?.trim() ?? '';
+            const n = Number(raw);
+            return raw !== '' && Number.isFinite(n) && Math.abs(n) <= max;
+          };
+          const checkRad = (k) => {
+            if (!sp.has(k)) return true;
+            const raw = sp.get(k)?.trim() ?? '';
+            const n = Number(raw);
+            return raw !== '' && Number.isFinite(n) && n >= 0;
+          };
+          if (!checkCoord('lat', 90) || !checkCoord('lng', 180) || !checkRad('radiusKm') || !checkRad('radius')) {
+            return send(400, { error: 'invalid_coordinates' });
+          }
+        }
         const ctx = await resolveData(live);
-        const list = queryEvents(ctx.events, Object.fromEntries(url.searchParams));
+        const list = queryEvents(ctx.events, Object.fromEntries(sp));
         return send(200, { count: list.length, events: list, ...liveMeta(ctx) });
       }
       const m = p.match(/^\/v1\/events\/(.+)$/);
