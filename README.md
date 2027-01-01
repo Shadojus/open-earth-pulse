@@ -43,12 +43,14 @@ Tools: `list_events`, `get_event`, `seismic_summary`, `magnitude_energy`. JSON-R
 
 ## Security
 
+Reporting a vulnerability: see [SECURITY.md](SECURITY.md).
+
 Outbound fetches are HTTPS-only to an allowlist (`earthquake.usgs.gov`, `www.seismicportal.eu`, `eonet.gsfc.nasa.gov`, `api.weather.gov`, `opendata.dwd.de`, `maps.dwd.de`, `www.gdacs.org`); no redirects, no credentials, 15 s timeout and a 32 MB response limit. Text and links from live feeds are treated as untrusted: control characters are removed and only `https` links are passed on.
 
 The MCP server speaks stdio only. It opens no port and its tools take no file paths, URLs or commands. The REST server listens on `127.0.0.1` by default, has no write endpoints and no authentication; behind a reverse proxy all clients share one rate-limit bucket, so limit requests at the proxy as well.
 
 ## Data & licenses
 
-See `data/SOURCES.json`. Bundled `data/seed.json` contains real verified agency events with official URLs; for life-safety decisions always consult official agency warnings directly.
+See `data/SOURCES.json` for the live sources, the bundled data and their licenses. Bundled `data/seed.json` contains real verified agency events with official URLs. The bundled volcano catalogue `data/volcanoes-world.json.gz` (1,600 entries, `loadWorldVolcanoes()`) comes from the Smithsonian Global Volcanism Program via Wikidata (CC0 1.0). For life-safety decisions always consult official agency warnings directly.
 
 MIT
