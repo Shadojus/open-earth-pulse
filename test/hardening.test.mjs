@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import * as P from '../src/index.mjs';
 import { createApp, RateLimiter, serve } from '../src/server.mjs';
 import { TOOLS, handleMessage } from '../src/mcp.mjs';
+import { main as cliMain } from '../src/cli.mjs';
 
 const listen = async (app) => {
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
@@ -117,4 +118,117 @@ test('MCP reuses one live fetch for consecutive and concurrent calls', async () 
   await Promise.all([call(), call()]);
   await call();
   assert.equal(calls, 1);
+});
+
+test('empty coordinates on /v1/events and queryEvents are not read as 0,0', async () => {
+  const sample = [
+    { eventId: 'eq:null-island', kind: 'earthquake', title: 'Null Island', severity: 'minor', lat: 0, lng: 0, occurredAt: '2026-01-01T00:00:00Z' },
+    { eventId: 'eq:tokyo', kind: 'earthquake', title: 'Tokyo', severity: 'minor', lat: 35.68, lng: 139.69, occurredAt: '2026-01-02T00:00:00Z' },
+  ];
+  assert.throws(() => P.queryEvents(sample, { lat: '', lng: '', radiusKm: 100 }), RangeError);
+  const app = createApp({ events: sample });
+  const base = await listen(app);
+  try {
+    assert.equal((await fetch(`${base}/v1/events?lat=&lng=&radiusKm=100`)).status, 400);
+    assert.equal((await fetch(`${base}/v1/events?lat=35.68&lng=139.69&radiusKm=`)).status, 400);
+  } finally { app.close(); }
+});
+
+test('normalizers reject null and non-finite coordinates instead of emitting 0,0 or NaN', () => {
+  assert.deepEqual(P.normalizeUsgs({
+    features: [
+      { id: 'bad1', geometry: { coordinates: [null, null, 10] }, properties: { mag: 5, place: 'x', time: 1700000000000 } },
+      { id: 'bad2', geometry: { coordinates: [] }, properties: { mag: 5, place: 'y', time: 1700000000000 } },
+    ],
+  }), []);
+  assert.deepEqual(P.normalizeEmsc({
+    features: [{ id: 'e1', geometry: { coordinates: [null, null] }, properties: { unid: 'u1', mag: 4 } }],
+  }), []);
+  assert.deepEqual(P.normalizeEonet({
+    events: [
+      { id: 'E1', title: 'Null', categories: [{ id: 'volcanoes' }], geometry: [{ type: 'Point', coordinates: [null, null], date: '2026-01-01T00:00:00Z' }] },
+      { id: 'E2', title: 'Empty', categories: [{ id: 'volcanoes' }], geometry: [{ type: 'Point', coordinates: [], date: '2026-01-01T00:00:00Z' }] },
+    ],
+  }), []);
+  assert.deepEqual(P.normalizeDwdCap('<alert><info><circle>invalid</circle></info></alert>'), []);
+});
+
+test('invalid coordinates raise consistent errors across queryEvents, REST, MCP and CLI', async () => {
+  const sample = [
+    { eventId: 'eq:null-island', kind: 'earthquake', title: 'Null Island', severity: 'minor', lat: 0, lng: 0, occurredAt: '2026-01-01T00:00:00Z' },
+    { eventId: 'eq:tokyo', kind: 'earthquake', title: 'Tokyo', severity: 'minor', lat: 35.68, lng: 139.69, occurredAt: '2026-01-02T00:00:00Z' },
+  ];
+
+  // JS library: queryEvents must reject malformed, empty, incomplete, boolean, and out-of-range coordinates/radius
+  for (const bad of [
+    { lat: 'abc', lng: 10, radiusKm: 100 },
+    { lat: 35.68, lng: 'xyz', radiusKm: 100 },
+    { lat: 35.68, lng: 139.69, radiusKm: 'abc' },
+    { lat: Number.NaN, lng: 139.69, radiusKm: 100 },
+    { lat: '', lng: '', radiusKm: 100 },
+    { lat: 95, lng: 10, radiusKm: 100 },
+    { lat: 35.68, lng: 185, radiusKm: 100 },
+    { lat: 35.68, lng: 139.69, radiusKm: -5 },
+    { lat: 35.68 },
+    { lng: 139.69 },
+    { lat: true, lng: 10, radiusKm: 100 },
+  ]) {
+    assert.throws(() => P.queryEvents(sample, bad), RangeError, `queryEvents should throw for ${JSON.stringify(bad)}`);
+  }
+
+  // REST: /v1/events, /v1/events/near and /v1/summary return 400 invalid_coordinates without triggering live fetches
+  let liveCalls = 0;
+  const app = createApp({ events: sample, fetchLiveImpl: async () => { liveCalls++; return { events: [], errors: [] }; } });
+  const base = await listen(app);
+  try {
+    for (const path of [
+      '/v1/events?lat=abc&lng=10&radiusKm=100&live=1',
+      '/v1/events?lat=35.68',
+      '/v1/events?lat=95&lng=10&radiusKm=100',
+      '/v1/events/near?lat=35.68&lng=139.69&radiusKm=abc&live=1',
+      '/v1/events/near?lat=35.68&lng=139.69&radiusKm=-5',
+      '/v1/summary?lat=abc&lng=10&radiusKm=100&live=1',
+    ]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 400, path);
+    }
+    assert.equal(liveCalls, 0, 'invalid coordinates must not trigger upstream live fetches');
+  } finally { app.close(); }
+
+  // MCP: list_events returns isError: true on invalid coordinates without triggering live fetches
+  let mcpLiveCalls = 0;
+  const mcpOpts = { fetchLiveImpl: async () => { mcpLiveCalls++; return { events: [], errors: [] }; } };
+  for (const args of [
+    { lat: 'abc', lng: 10, radiusKm: 100, live: true },
+    { lat: '', lng: '', radiusKm: 100 },
+    { lat: 95, lng: 10, radiusKm: 100 },
+    { lat: 35.68, lng: 139.69, radiusKm: 'abc' },
+    { lat: 35.68 },
+  ]) {
+    const r = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_events', arguments: args } }, mcpOpts);
+    assert.equal(r.result.isError, true, `MCP list_events should set isError for ${JSON.stringify(args)}`);
+  }
+  assert.equal(mcpLiveCalls, 0, 'MCP invalid coordinates must not trigger upstream live fetches');
+
+  // CLI: out-of-range, empty-side comma, extra comma, missing --near value, and invalid radius exit with code 2
+  const origErr = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    for (const argv of [
+      ['near', 'abc,10'],
+      ['near', ',10'],
+      ['near', '10,20,30'],
+      ['near', '95,10'],
+      ['near', '35.68,139.69', '--radius', 'abc'],
+      ['near', '35.68,139.69', '--radius', '-5'],
+      ['events', '--near'],
+      ['events', '--near', '95,10'],
+      ['events', '--radius', 'abc'],
+    ]) {
+      const rc = await cliMain(argv, () => {});
+      assert.equal(rc, 2, `CLI should exit 2 for ${argv.join(' ')}`);
+    }
+  } finally {
+    process.stderr.write = origErr;
+  }
 });

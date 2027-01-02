@@ -96,14 +96,64 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _parse_finite(val: Any) -> float:
+    if isinstance(val, bool) or val is None:
+        raise ValueError("invalid_coordinates")
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            raise ValueError("invalid_coordinates")
+        val = s
+    elif not isinstance(val, (int, float)):
+        raise ValueError("invalid_coordinates")
+    try:
+        f = float(val)
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("invalid_coordinates") from None
+    if not math.isfinite(f):
+        raise ValueError("invalid_coordinates")
+    return f
+
+
+def _parse_coord(val: Any, max_abs: float) -> float:
+    f = _parse_finite(val)
+    if abs(f) > max_abs:
+        raise ValueError("invalid_coordinates")
+    return f
+
+
+def _parse_radius(val: Any) -> float:
+    f = _parse_finite(val)
+    if f < 0.0:
+        raise ValueError("invalid_coordinates")
+    return f
+
+
+def _validate_spatial(lat: Any, lng: Any, radius_km: Any):
+    has_lat = lat is not None
+    has_lng = lng is not None
+    has_rad = radius_km is not None
+    if not (has_lat or has_lng or has_rad):
+        return None
+    if has_lat != has_lng:
+        raise ValueError("invalid_coordinates")
+    rad_f = _parse_radius(radius_km) if has_rad else 500.0
+    if not has_lat:
+        return None
+    return _parse_coord(lat, 90.0), _parse_coord(lng, 180.0), rad_f
+
+
 def near(events: Iterable[Dict[str, Any]], lat: float, lng: float,
          radius_km: float) -> List[Dict[str, Any]]:
+    lat_f = _parse_coord(lat, 90.0)
+    lng_f = _parse_coord(lng, 180.0)
+    rad_f = _parse_radius(radius_km)
     out = []
     for e in events:
         if e.get("lat") is None or e.get("lng") is None:
             continue
-        dist = haversine_km(lat, lng, float(e["lat"]), float(e["lng"]))
-        if dist <= radius_km:
+        dist = haversine_km(lat_f, lng_f, float(e["lat"]), float(e["lng"]))
+        if dist <= rad_f:
             item = dict(e)
             item["distanceKm"] = round(dist, 1)
             out.append(item)
@@ -152,24 +202,45 @@ def _severity_from_mag(m: Optional[float]) -> str:
     return "minor"
 
 
+def _finite_number(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
+
+
 def _iso_ms(ms: Any) -> Optional[str]:
     if ms is None:
         return None
     if isinstance(ms, str):
         return ms
-    dt = datetime.datetime.fromtimestamp(float(ms) / 1000.0, tz=datetime.timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(ms, bool):
+        return None
+    try:
+        dt = datetime.datetime.fromtimestamp(float(ms) / 1000.0, tz=datetime.timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not isinstance(doc, dict):
+        return []
     out = []
     for f in doc.get("features") or []:
-        geom = f.get("geometry") or {}
-        coords = geom.get("coordinates")
-        if not coords or len(coords) < 2:
+        if not isinstance(f, dict):
             continue
-        p = f.get("properties") or {}
-        mag = p.get("mag")
+        geom = f.get("geometry")
+        coords = geom.get("coordinates") if isinstance(geom, dict) else None
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        lng = _finite_number(coords[0])
+        lat = _finite_number(coords[1])
+        if lat is None or lng is None:
+            continue
+        depth = _finite_number(coords[2]) if len(coords) > 2 else None
+        p = f.get("properties") if isinstance(f.get("properties"), dict) else {}
+        mag = _finite_number(p.get("mag"))
         fid = f.get("id", "")
         out.append({
             "eventId": f"usgs:{fid}",
@@ -177,9 +248,9 @@ def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "title": p.get("title") or f"M {mag} - {p.get('place', '')}",
             "severity": _severity_from_mag(mag),
             "magnitude": mag,
-            "depthKm": round(coords[2], 3) if len(coords) > 2 and coords[2] is not None else None,
-            "lat": round(float(coords[1]), 3),
-            "lng": round(float(coords[0]), 3),
+            "depthKm": round(depth, 3) if depth is not None else None,
+            "lat": round(lat, 3),
+            "lng": round(lng, 3),
             "occurredAt": _iso_ms(p.get("time")),
             "updatedAt": _iso_ms(p.get("updated") or p.get("time")),
             "region": p.get("place") or "",
@@ -192,17 +263,28 @@ def _normalize_usgs(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _normalize_eonet(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if not isinstance(doc, dict):
+        return []
     out = []
     for e in doc.get("events") or []:
+        if not isinstance(e, dict):
+            continue
         cats = e.get("categories") or []
-        kind = _EONET_KIND.get(cats[0].get("id")) if cats else None
+        first_cat = cats[0] if isinstance(cats, list) and cats and isinstance(cats[0], dict) else None
+        kind = _EONET_KIND.get(first_cat.get("id")) if first_cat else None
         geoms = e.get("geometry") or []
-        if not kind or not geoms:
+        if not kind or not isinstance(geoms, list) or not geoms:
             continue
         g = geoms[-1]
-        if g.get("type") != "Point" or not g.get("coordinates"):
+        if not isinstance(g, dict) or g.get("type") != "Point":
             continue
-        coords = g["coordinates"]
+        coords = g.get("coordinates")
+        if not isinstance(coords, list) or len(coords) < 2:
+            continue
+        lng = _finite_number(coords[0])
+        lat = _finite_number(coords[1])
+        if lat is None or lng is None:
+            continue
         eid = e.get("id", "")
         out.append({
             "eventId": f"eonet:{eid}",
@@ -211,8 +293,8 @@ def _normalize_eonet(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
             "severity": "moderate",
             "magnitude": None,
             "depthKm": None,
-            "lat": round(float(coords[1]), 3),
-            "lng": round(float(coords[0]), 3),
+            "lat": round(lat, 3),
+            "lng": round(lng, 3),
             "occurredAt": g.get("date"),
             "updatedAt": g.get("date"),
             "region": "",
@@ -250,13 +332,14 @@ def fetch_live_events(timeout: float = 15.0) -> Dict[str, Any]:
 
 def _filter_events(events: List[Dict[str, Any]], kind=None, min_magnitude=None,
                    lat=None, lng=None, radius_km=None, limit=None) -> List[Dict[str, Any]]:
+    spatial = _validate_spatial(lat, lng, radius_km)
     r = list(events)
     if kind:
         r = [e for e in r if e.get("kind") == kind]
     if min_magnitude is not None:
         r = [e for e in r if isinstance(e.get("magnitude"), (int, float)) and e["magnitude"] >= float(min_magnitude)]
-    if lat is not None and lng is not None:
-        r = near(r, float(lat), float(lng), float(radius_km if radius_km is not None else 500.0))
+    if spatial is not None:
+        r = near(r, spatial[0], spatial[1], spatial[2])
     else:
         r.sort(key=lambda e: e.get("occurredAt") or "", reverse=True)
     if limit is not None:
@@ -308,6 +391,7 @@ class PulseClient:
 
     def events(self, kind=None, min_magnitude=None, limit=None,
                lat=None, lng=None, radius_km=None, live: Optional[bool] = None):
+        _validate_spatial(lat, lng, radius_km)
         if self.base_url is not None:
             params = {
                 "kind": kind, "minMag": min_magnitude, "limit": limit,
@@ -327,6 +411,9 @@ class PulseClient:
 
     def near(self, lat: float, lng: float, radius_km: float = 500.0,
              kind=None, min_magnitude=None, limit=None, live: Optional[bool] = None):
+        _parse_coord(lat, 90.0)
+        _parse_coord(lng, 180.0)
+        _parse_radius(radius_km)
         if self.base_url is not None:
             params = {
                 "lat": lat, "lng": lng, "radiusKm": radius_km,
