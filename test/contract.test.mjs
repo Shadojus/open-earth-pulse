@@ -299,3 +299,17 @@ test('MCP: schemas have live, get_event not_found sets isError:true, live metada
   assert.ok(JSON.parse(by[3].result.content[0].text).joules > 0);
   assert.equal(by[4].error.code, -32601);
 });
+
+test('bundled volcano catalogue: documented, unique ids, elevations in metres', () => {
+  const v = P.loadWorldVolcanoes();
+  const doc = P.SOURCES.bundledDatasets.find((d) => d.id === 'volcanoes-world');
+  assert.equal(doc.spdx, 'CC0-1.0');
+  assert.equal(v.length, 1600);
+  assert.equal(new Set(v.map((x) => x.id)).size, v.length);
+  // Ojos del Salado is the highest volcano on Earth; anything above it is a value in feet.
+  for (const x of v) assert.ok(x.elevationM === null || x.elevationM <= 6893, `${x.name}: ${x.elevationM}`);
+  const byId = Object.fromEntries(v.map((x) => [x.gvpId, x.elevationM]));
+  assert.equal(byId['390021'], 4025); // 13,205 ft
+  assert.equal(byId['312100'], 1336); // 4,383 ft
+  assert.equal(byId['321030'], 4389); // Mount Rainier, already in metres
+});
